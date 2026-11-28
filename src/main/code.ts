@@ -288,8 +288,9 @@ export async function openCodeTerminal(id: string): Promise<{ error?: string }> 
   if (s.claudeSessionId && SID_RE.test(s.claudeSessionId)) claudeFlags.unshift('--resume', s.claudeSessionId)
   let args: string[]
   if (s.env === 'wsl') {
-    // valores já validados (uuid, modelo, modo), seguros dentro do comando do bash
-    args = ['wsl.exe', '-d', s.distro!, '--cd', s.dir, '--', 'bash', '-lc', `claude ${claudeFlags.join(' ')}; exec bash`]
+    // valores já validados (uuid, modelo, modo), seguros dentro do comando do bash.
+    // O wt.exe usa ";" para separar abas (mesmo entre aspas); "\;" passa um ";" literal.
+    args = ['wsl.exe', '-d', s.distro!, '--cd', s.dir, '--', 'bash', '-lc', `claude ${claudeFlags.join(' ')}\\; exec bash`]
   } else {
     const exe = await findClaude()
     if (!exe) return { error: 'Claude Code não encontrado no Windows.' }
@@ -304,7 +305,7 @@ export function installClaudeInWsl(distro: string): void {
   if (!/^[\w.-]+$/.test(distro)) return
   spawn(
     'wt.exe',
-    ['wsl.exe', '-d', distro, '--', 'bash', '-lc', 'curl -fsSL https://claude.ai/install.sh | bash && ~/.local/bin/claude; exec bash'],
+    ['wsl.exe', '-d', distro, '--', 'bash', '-lc', 'curl -fsSL https://claude.ai/install.sh | bash && ~/.local/bin/claude\\; exec bash'],
     { detached: true, stdio: 'ignore' }
   ).unref()
   envCache = null
