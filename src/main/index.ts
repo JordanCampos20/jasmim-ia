@@ -141,11 +141,32 @@ function toggleListen(): void {
 }
 
 // ---------- janela principal ----------
+// Grudada: presa no topo da tela, logo abaixo da barra, sem arrastar. Solta: janela normal.
+function mainBounds(docked: boolean): Electron.Rectangle {
+  const d = screen.getPrimaryDisplay()
+  const wa = d.workArea
+  const top = docked ? Math.max(wa.y, d.bounds.y + 60) : wa.y
+  const width = Math.min(1120, wa.width - 32)
+  const height = Math.min(docked ? 720 : 740, wa.y + wa.height - top - (docked ? 12 : 0))
+  const x = Math.round(wa.x + (wa.width - width) / 2)
+  const y = docked ? top : Math.round(wa.y + (wa.height - height) / 2)
+  return { x, y, width, height }
+}
+
+function applyDock(docked: boolean): void {
+  if (!win) return
+  if (win.isMaximized()) win.unmaximize()
+  win.setMovable(!docked)
+  win.setResizable(!docked)
+  win.setMaximizable(!docked)
+  win.setBounds(mainBounds(docked))
+}
+
 function showMain(page?: Page): void {
+  const docked = store.getSettings().dockMain
   if (!win) {
     win = new BrowserWindow({
-      width: 1120,
-      height: 740,
+      ...mainBounds(docked),
       minWidth: 880,
       minHeight: 560,
       show: false,
@@ -162,12 +183,14 @@ function showMain(page?: Page): void {
       }
     })
     win.once('ready-to-show', () => {
+      applyDock(docked)
       win?.show()
       if (page) win?.webContents.send('app:navigate', page)
     })
     loadPage(win, 'index')
     return
   }
+  if (docked) applyDock(true) // a tela pode ter mudado desde a última vez
   win.show()
   win.focus()
   if (page) win.webContents.send('app:navigate', page)
@@ -218,6 +241,7 @@ function registerIpc(): void {
     if (patch.openAtLogin !== undefined) app.setLoginItemSettings({ openAtLogin: s.openAtLogin })
     if (patch.companionEnabled !== undefined && patch.companionEnabled !== before.companionEnabled) await syncCompanion()
     if (patch.autoUpdate !== undefined && patch.autoUpdate !== before.autoUpdate) scheduleUpdates(s.autoUpdate)
+    if (patch.dockMain !== undefined && patch.dockMain !== before.dockMain) applyDock(s.dockMain)
     broadcast()
     return buildState()
   })

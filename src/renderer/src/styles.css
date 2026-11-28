@@ -151,6 +151,8 @@ kbd {
 .app { display: grid; grid-template: 40px 1fr / 200px 1fr; height: 100%; }
 .titlebar { grid-column: 1 / -1; display: flex; align-items: center; gap: 9px; padding: 0 16px; -webkit-app-region: drag; border-bottom: 1px solid var(--line); }
 .titlebar-name { font-weight: 600; font-size: 13px; }
+.titlebar-dock { margin-left: auto; margin-right: 140px; display: flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--line-2); border-radius: 99px; background: none; color: var(--muted); font-size: 12px; -webkit-app-region: no-drag; }
+.titlebar-dock:hover { color: var(--text); background: var(--panel); }
 .chip { font-size: 11px; padding: 2px 9px; border-radius: 99px; border: 1px solid var(--line-2); color: var(--muted); white-space: nowrap; }
 .chip-ok { color: var(--leaf); border-color: rgba(143, 214, 168, 0.35); }
 .chip-warn { color: var(--accent); border-color: rgba(242, 217, 141, 0.35); }

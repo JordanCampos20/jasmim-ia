@@ -21,6 +21,7 @@ export const DEFAULT_SETTINGS: Settings = {
   speak: true,
   city: 'São Paulo',
   showBar: true,
+  dockMain: true,
   openAtLogin: false,
   wakeWord: false,
   companionEnabled: false,

@@ -1,4 +1,4 @@
-import { Bell, Brain, Code as CodeIcon, Home, MessageCircle, Network, Settings as Cog, Smartphone } from 'lucide-react'
+import { Bell, Brain, Code as CodeIcon, Home, MessageCircle, Network, Pin, PinOff, Settings as Cog, Smartphone } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import type { AppState, Page } from '../../../shared/types'
 import { Brain as BrainPage } from './pages/Brain'
@@ -52,6 +52,14 @@ export function App(): JSX.Element {
         <span className={`chip ${state.brainReady ? 'chip-ok' : 'chip-warn'}`}>
           {state.brainReady ? 'pronta' : 'configurar cérebro'}
         </span>
+        <button
+          className="titlebar-dock"
+          onClick={() => window.jasmim.saveSettings({ dockMain: !state.settings.dockMain })}
+          title={state.settings.dockMain ? 'Soltar a janela' : 'Grudar no topo da tela'}
+        >
+          {state.settings.dockMain ? <PinOff size={14} /> : <Pin size={14} />}
+          <span>{state.settings.dockMain ? 'Soltar' : 'Grudar no topo'}</span>
+        </button>
       </header>
       <nav className="sidebar">
         {NAV.map(({ id, label, icon: Icon }) => (

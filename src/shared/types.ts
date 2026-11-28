@@ -15,6 +15,8 @@ export interface Settings {
   speak: boolean
   city: string
   showBar: boolean
+  /** Janela principal grudada no topo da tela (embaixo da barra) em vez de solta. */
+  dockMain: boolean
   openAtLogin: boolean
   wakeWord: boolean
   companionEnabled: boolean

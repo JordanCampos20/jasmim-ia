@@ -62,7 +62,7 @@ export function BarPanel({ state, wakeOn, onMic, onOpen, onBusy }: Props): JSX.E
           <span>{wakeOn ? `Diga “Ei, ${s.assistantName}”` : 'Escreva ou aperte o microfone'}</span>
         </div>
         <span className="pb-clock">{clock}</span>
-        <button className="pb-icon" onClick={() => onOpen('inicio')} title="Abrir o app">
+        <button className="pb-icon" onClick={() => onOpen('inicio')} title="Abrir o app (grudado no topo)">
           <Maximize2 size={15} />
         </button>
         <button className="pb-icon pb-mic" onClick={onMic} title="Falar">
