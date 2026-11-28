@@ -1,0 +1,51 @@
+appId: ia.jasmim.app
+productName: Jasmim
+copyright: Jasmim
+
+# Atualização automática: o electron-updater lê as releases deste repositório.
+# Para um fork, troque owner/repo pelo seu repositório.
+publish:
+  provider: github
+  owner: JordanCampos20
+  repo: jasmim-ia
+  releaseType: release
+
+directories:
+  buildResources: build
+  output: dist
+
+files:
+  - out/**
+  - resources/**
+  - package.json
+
+# O PowerShell (tocando agora) e as notificações do Windows precisam de arquivos reais, fora do app.asar.
+asarUnpack:
+  - resources/**
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: resources/icon.png
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Jasmim
+  artifactName: Jasmim-Setup-${version}.exe
+  installerLanguages: [pt_BR]
+  language: '1046'
+  deleteAppDataOnUninstall: false
+
+mac:
+  # o zip é o que o electron-updater usa para atualizar no Mac (o dmg é só para a primeira instalação)
+  target: [dmg, zip]
+  icon: resources/icon.png
+  category: public.app-category.productivity
+  extendInfo:
+    NSMicrophoneUsageDescription: A Jasmim usa o microfone para ouvir seus comandos de voz.
+    NSAppleEventsUsageDescription: A Jasmim controla o Spotify e o Música para mostrar o que está tocando.

@@ -1,0 +1,379 @@
+/// <reference types="electron-vite/node" />
+import {
+  app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, screen, session, Tray
+} from 'electron'
+import path from 'node:path'
+import icon from '../../resources/icon.png?asset'
+import type { AppState, CodeSession, MediaAction, MemoryCategory, NewCodeSession, Page, ProviderId, Settings } from '../shared/types'
+import { ask, brainChain, summarizeForSpeech, testBrain, transcribe, voiceReady } from './assistant'
+import { claudeAvailableSync, findClaude } from './claude'
+import {
+  codeEnvs, createCode, deleteCode, installClaudeInWsl, listCode, loadCode, openCodeTerminal, sendCode, stopAllCode,
+  stopCode, updateCode
+} from './code'
+import { companionInfo, notifyCompanion, refreshCompanionInfo, startCompanion, stopCompanion } from './companion'
+import { getMedia, mediaControl, onMediaChange, startMedia, stopMedia } from './media'
+import { unpacked } from './paths'
+import { synthesize } from './tts'
+import * as store from './store'
+import { checkForUpdates, initUpdater, installUpdate, scheduleUpdates, updateInfo } from './updater'
+import { WAKE_MODEL_URL, downloadWakeModel, initWake, registerWakeScheme, wakeStatus } from './wakeword'
+
+registerWakeScheme()
+
+let bar: BrowserWindow | null = null
+let win: BrowserWindow | null = null
+let tray: Tray | null = null
+let quitting = false
+let hotkeyOk = false
+
+const preload = path.join(__dirname, '../preload/index.js')
+
+function loadPage(w: BrowserWindow, page: 'index' | 'bar'): void {
+  const devUrl = process.env['ELECTRON_RENDERER_URL']
+  if (devUrl) w.loadURL(`${devUrl}/${page}.html`)
+  else w.loadFile(path.join(__dirname, `../renderer/${page}.html`))
+}
+
+function buildState(): AppState {
+  const ids: ProviderId[] = ['groq', 'gemini', 'openai', 'ollama', 'claude']
+  const wake = wakeStatus()
+  const comp = companionInfo()
+  return {
+    claudeAvailable: claudeAvailableSync(),
+    wakeStatus: wake.status,
+    wakeError: wake.error,
+    wakeModelUrl: WAKE_MODEL_URL,
+    companion: comp.info,
+    companionError: comp.error,
+    media: getMedia(),
+    update: updateInfo(),
+    settings: store.getSettings(),
+    keysSet: Object.fromEntries(ids.map((id) => [id, store.hasKey(id)])) as Record<ProviderId, boolean>,
+    memories: store.getMemories(),
+    history: store.getHistory(),
+    reminders: store.getReminders(),
+    hotkeyOk,
+    brainReady: brainChain().length > 0,
+    voiceReady: voiceReady() || wake.status === 'pronto',
+    platform: process.platform
+  }
+}
+
+function broadcast(): void {
+  for (const w of BrowserWindow.getAllWindows()) w.webContents.send('data:changed')
+  notifyCompanion('changed')
+}
+
+/** Transcrição para o celular: Whisper se houver chave; senão, o modelo offline que roda na barra. */
+const pendingLocal = new Map<string, (r: { text: string; error?: string }) => void>()
+async function transcribeForPhone(audio: ArrayBuffer, mime: string): Promise<{ text: string; error?: string }> {
+  if (voiceReady()) return transcribe(audio, mime)
+  if (wakeStatus().status !== 'pronto' || !bar) {
+    return { text: '', error: 'Para usar a voz, cole uma chave Groq (grátis) ou baixe o modelo de voz offline em Ajustes.' }
+  }
+  const id = store.newId()
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingLocal.delete(id)
+      resolve({ text: '', error: 'A transcrição offline demorou demais.' })
+    }, 30_000)
+    pendingLocal.set(id, (r) => {
+      clearTimeout(timer)
+      resolve(r)
+    })
+    bar!.webContents.send('bar:transcribe-request', id, audio, mime)
+  })
+}
+
+async function syncCompanion(): Promise<void> {
+  if (store.getSettings().companionEnabled) {
+    await startCompanion({
+      transcribe: transcribeForPhone,
+      ask: async (text) => {
+        const r = await ask(text, 'texto')
+        broadcast()
+        return r
+      },
+      mediaControl,
+      getMedia,
+      onDataChanged: broadcast
+    })
+  } else stopCompanion()
+  broadcast()
+}
+
+// ---------- barra superior ----------
+function createBar(): void {
+  bar = new BrowserWindow({
+    width: 220,
+    height: 52,
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    focusable: false,
+    hasShadow: false,
+    show: false,
+    webPreferences: { preload, sandbox: false, backgroundThrottling: false }
+  })
+  bar.setAlwaysOnTop(true, 'screen-saver')
+  bar.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  loadPage(bar, 'bar')
+}
+
+function placeBar(width: number, height: number, visible: boolean): void {
+  if (!bar) return
+  const d = screen.getPrimaryDisplay()
+  const x = Math.round(d.bounds.x + (d.bounds.width - width) / 2)
+  bar.setBounds({ x, y: d.bounds.y + 4, width: Math.round(width), height: Math.round(height) })
+  if (visible && !bar.isVisible()) bar.showInactive()
+  if (!visible && bar.isVisible()) bar.hide()
+}
+
+function toggleListen(): void {
+  bar?.webContents.send('bar:toggle')
+}
+
+// ---------- janela principal ----------
+function showMain(page?: Page): void {
+  if (!win) {
+    win = new BrowserWindow({
+      width: 1120,
+      height: 740,
+      minWidth: 880,
+      minHeight: 560,
+      show: false,
+      backgroundColor: '#0d0f0e',
+      titleBarStyle: 'hidden',
+      titleBarOverlay: { color: '#0d0f0e', symbolColor: '#ece8dd', height: 40 },
+      icon,
+      webPreferences: { preload, sandbox: false }
+    })
+    win.on('close', (e) => {
+      if (!quitting) {
+        e.preventDefault()
+        win?.hide()
+      }
+    })
+    win.once('ready-to-show', () => {
+      win?.show()
+      if (page) win?.webContents.send('app:navigate', page)
+    })
+    loadPage(win, 'index')
+    return
+  }
+  win.show()
+  win.focus()
+  if (page) win.webContents.send('app:navigate', page)
+}
+
+function registerHotkey(): void {
+  globalShortcut.unregisterAll()
+  try {
+    hotkeyOk = globalShortcut.register(store.getSettings().hotkey, toggleListen)
+  } catch {
+    hotkeyOk = false
+  }
+}
+
+function createTray(): void {
+  tray = new Tray(nativeImage.createFromPath(icon).resize({ width: 16, height: 16 }))
+  tray.setToolTip('Jasmim')
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Abrir Jasmim', click: () => showMain() },
+      { label: 'Falar agora', click: toggleListen },
+      { type: 'separator' },
+      { label: 'Sair', click: () => { quitting = true; app.quit() } }
+    ])
+  )
+  tray.on('click', () => showMain())
+}
+
+function startReminderLoop(): void {
+  setInterval(() => {
+    const now = Date.now()
+    for (const r of store.getReminders()) {
+      if (r.done || r.at > now) continue
+      store.markReminderDone(r.id)
+      new Notification({ title: 'Lembrete', body: r.text, icon: unpacked(icon) }).show()
+      bar?.webContents.send('bar:announce', `Lembrete: ${r.text}`)
+      broadcast()
+    }
+  }, 10_000)
+}
+
+function registerIpc(): void {
+  ipcMain.handle('state:get', () => buildState())
+  ipcMain.handle('settings:save', async (_e, patch: Partial<Settings>) => {
+    const before = store.getSettings()
+    const s = store.updateSettings(patch)
+    if (patch.hotkey && patch.hotkey !== before.hotkey) registerHotkey()
+    if (patch.openAtLogin !== undefined) app.setLoginItemSettings({ openAtLogin: s.openAtLogin })
+    if (patch.companionEnabled !== undefined && patch.companionEnabled !== before.companionEnabled) await syncCompanion()
+    if (patch.autoUpdate !== undefined && patch.autoUpdate !== before.autoUpdate) scheduleUpdates(s.autoUpdate)
+    broadcast()
+    return buildState()
+  })
+  ipcMain.handle('companion:regen', async () => {
+    store.updateSettings({ companionToken: store.newToken() })
+    await refreshCompanionInfo()
+    broadcast()
+    return buildState()
+  })
+  ipcMain.handle('wake:download', () => downloadWakeModel(broadcast))
+  ipcMain.handle('update:check', () => checkForUpdates())
+  ipcMain.on('update:install', () =>
+    installUpdate(() => {
+      quitting = true
+      stopAllCode()
+    })
+  )
+  ipcMain.handle('tts:speak', async (_e, text: string) => {
+    const s = store.getSettings()
+    try {
+      const buf = await synthesize(text, s.voiceName, s.voiceRate)
+      return { audio: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) }
+    } catch (e) {
+      return { error: (e as Error).message }
+    }
+  })
+  // código
+  ipcMain.handle('code:list', () => listCode())
+  ipcMain.handle('code:envs', (_e, refresh?: boolean) => codeEnvs(!!refresh))
+  ipcMain.handle('code:create', (_e, s: NewCodeSession) => createCode(s))
+  ipcMain.handle('code:update', (_e, id: string, patch: Partial<Pick<CodeSession, 'title' | 'model' | 'permission'>>) =>
+    updateCode(id, patch)
+  )
+  ipcMain.handle('code:delete', (_e, id: string) => deleteCode(id))
+  ipcMain.handle('code:send', async (_e, id: string, prompt: string) => {
+    sendCode(id, prompt, 'app') // não espera: o progresso chega por code:update
+  })
+  ipcMain.on('code:stop', (_e, id: string) => stopCode(id))
+  ipcMain.handle('code:terminal', (_e, id: string) => openCodeTerminal(id))
+  ipcMain.on('code:install-wsl', (_e, distro: string) => installClaudeInWsl(distro))
+  ipcMain.handle('dialog:folder', async () => {
+    const r = await dialog.showOpenDialog(win ?? undefined!, { properties: ['openDirectory'], title: 'Pasta do projeto' })
+    return r.canceled ? null : r.filePaths[0]
+  })
+  ipcMain.on('bar:focusable', (_e, focusable: boolean) => {
+    if (!bar) return
+    bar.setFocusable(focusable)
+    if (focusable) bar.focus()
+  })
+  ipcMain.on('bar:transcribe-result', (_e, id: string, r: { text: string; error?: string }) => {
+    pendingLocal.get(id)?.(r)
+    pendingLocal.delete(id)
+  })
+  ipcMain.handle('media:get', () => getMedia())
+  ipcMain.on('media:control', (_e, action: MediaAction) => mediaControl(action))
+  ipcMain.handle('key:set', (_e, pid: ProviderId, key: string) => {
+    store.setKey(pid, key)
+    broadcast()
+    return buildState()
+  })
+  ipcMain.handle('memory:add', (_e, text: string, cat: MemoryCategory) => {
+    if (text.trim()) store.addMemory(text, cat)
+    broadcast()
+  })
+  ipcMain.handle('memory:delete', (_e, id: string) => {
+    store.deleteMemory(id)
+    broadcast()
+  })
+  ipcMain.handle('history:clear', () => {
+    store.clearHistory()
+    broadcast()
+  })
+  ipcMain.handle('reminder:add', (_e, text: string, minutes: number) => {
+    if (text.trim()) store.addReminder(text, Date.now() + Math.max(1, minutes) * 60_000)
+    broadcast()
+  })
+  ipcMain.handle('reminder:delete', (_e, id: string) => {
+    store.deleteReminder(id)
+    broadcast()
+  })
+  ipcMain.handle('voice:transcribe', (_e, audio: ArrayBuffer, mime: string) => transcribe(audio, mime))
+  ipcMain.handle('assistant:ask', async (_e, text: string, source: 'voz' | 'texto') => {
+    const r = await ask(text, source)
+    broadcast()
+    return r
+  })
+  ipcMain.handle('brain:test', () => testBrain())
+  ipcMain.on('bar:listen', toggleListen)
+  ipcMain.on('bar:size', (_e, w: number, h: number, visible: boolean) => placeBar(w, h, visible))
+  ipcMain.on('app:open', (_e, page?: Page) => showMain(page))
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+} else {
+  app.on('second-instance', () => showMain())
+  app.whenReady().then(() => {
+    app.setAppUserModelId('ia.jasmim.app')
+    store.loadStore()
+    session.defaultSession.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'media'))
+    session.defaultSession.setPermissionCheckHandler((_wc, perm) => perm === 'media')
+    initWake()
+    loadCode(
+      (id) => {
+        for (const w of BrowserWindow.getAllWindows()) w.webContents.send('code:update', id)
+      },
+      async (s, result, origin) => {
+        // Pedido feito por voz: anuncia o resumo na barra. Sempre: notifica se o app não está em foco.
+        const msg = result.error ? `${s.title}: deu erro. ${result.error.slice(0, 160)}` : await summarizeForSpeech(result.text, s.title)
+        if (origin === 'voz') bar?.webContents.send('bar:announce', msg)
+        if (!win?.isFocused()) {
+          const n = new Notification({ title: `Claude · ${s.title}`, body: msg.slice(0, 240), icon: unpacked(icon) })
+          n.on('click', () => showMain('codigo'))
+          n.show()
+        }
+      }
+    )
+    registerIpc()
+    registerHotkey()
+    onMediaChange((m) => {
+      for (const w of BrowserWindow.getAllWindows()) w.webContents.send('media:update', m)
+      notifyCompanion('media', m)
+    })
+    startMedia()
+    findClaude().then(broadcast)
+    syncCompanion()
+    createBar()
+    createTray()
+    startReminderLoop()
+    initUpdater({
+      onChange: broadcast,
+      onReady: (version) => {
+        const n = new Notification({
+          title: `Jasmim ${version} pronta`,
+          body: 'A atualização já foi baixada. Clique para reiniciar e atualizar agora, ou ela entra quando você fechar o app.',
+          icon: unpacked(icon)
+        })
+        n.on('click', () => showMain('config'))
+        n.show()
+      }
+    })
+    scheduleUpdates(store.getSettings().autoUpdate)
+    screen.on('display-metrics-changed', () => {
+      if (bar) {
+        const b = bar.getBounds()
+        placeBar(b.width, b.height, bar.isVisible())
+      }
+    })
+    showMain()
+  })
+  app.on('before-quit', () => { quitting = true })
+  app.on('will-quit', () => {
+    globalShortcut.unregisterAll()
+    stopMedia()
+    stopCompanion()
+    stopAllCode()
+  })
+  app.on('window-all-closed', () => { /* continua rodando na bandeja */ })
+}

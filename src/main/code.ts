@@ -1,0 +1,320 @@
+import { app } from 'electron'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import readline from 'node:readline'
+import type { CodeEnvInfo, CodeMsg, CodeSession, NewCodeSession } from '../shared/types'
+import { findClaude } from './claude'
+import { getSettings, newId } from './store'
+
+/**
+ * Conversas de programação com o Claude Code do usuário.
+ * Cada conversa = uma sessão do Claude Code numa pasta de projeto, no Windows ou dentro do WSL.
+ * Trocar de modelo no meio é só rodar a próxima mensagem com --resume <sessão> --model <novo>.
+ */
+
+const MAX_MSGS = 600
+const MODEL_RE = /^[a-z0-9.\-[\]]+$/i
+const SID_RE = /^[0-9a-f-]{36}$/i
+
+let sessions: CodeSession[] = []
+const procs = new Map<string, ChildProcess>()
+let notify: (id: string) => void = () => {}
+let finished: (s: CodeSession, result: { text: string; error?: string }, origin: 'app' | 'voz') => void = () => {}
+let envCache: CodeEnvInfo | null = null
+
+const file = (): string => path.join(app.getPath('userData'), 'code-sessions.json')
+
+export function loadCode(onUpdate: (id: string) => void, onFinished: typeof finished): void {
+  notify = onUpdate
+  finished = onFinished
+  try {
+    sessions = (JSON.parse(fs.readFileSync(file(), 'utf8')) as CodeSession[]).map((s) => ({ ...s, running: false }))
+  } catch {
+    sessions = []
+  }
+}
+
+let saveTimer: NodeJS.Timeout | undefined
+function save(): void {
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(() => {
+    fs.writeFileSync(file() + '.tmp', JSON.stringify(sessions))
+    fs.renameSync(file() + '.tmp', file())
+  }, 300)
+}
+
+const touched = new Map<string, NodeJS.Timeout>()
+function changed(id: string): void {
+  save()
+  if (touched.has(id)) return
+  touched.set(
+    id,
+    setTimeout(() => {
+      touched.delete(id)
+      notify(id)
+    }, 120)
+  )
+}
+
+export const listCode = (): CodeSession[] => [...sessions].sort((a, b) => b.updatedAt - a.updatedAt)
+const get = (id: string): CodeSession | undefined => sessions.find((s) => s.id === id)
+
+function push(s: CodeSession, msg: Omit<CodeMsg, 'id' | 'at'>): void {
+  s.messages.push({ id: newId(), at: Date.now(), ...msg })
+  if (s.messages.length > MAX_MSGS) s.messages.splice(0, s.messages.length - MAX_MSGS)
+  s.updatedAt = Date.now()
+  changed(s.id)
+}
+
+/**
+ * Caminho real e completo no Windows. Um caminho curto (C:\Users\FULANO~1\...) faz o Claude Code achar
+ * que os arquivos estão fora do projeto e bloquear as edições.
+ */
+function realDir(dir: string): string {
+  try {
+    return fs.realpathSync.native(dir)
+  } catch {
+    return dir
+  }
+}
+
+export function createCode(input: NewCodeSession): CodeSession {
+  if (!MODEL_RE.test(input.model)) throw new Error('modelo inválido')
+  if (input.env === 'windows') {
+    if (!fs.existsSync(input.dir)) throw new Error(`Pasta não encontrada: ${input.dir}`)
+    input = { ...input, dir: realDir(input.dir) }
+  }
+  const s: CodeSession = {
+    ...input,
+    title: input.title.trim() || path.basename(input.dir.replace(/[\\/]+$/, '')) || 'Projeto',
+    messages: [],
+    running: false,
+    id: newId(),
+    createdAt: Date.now(),
+    updatedAt: Date.now()
+  }
+  sessions.push(s)
+  changed(s.id)
+  return s
+}
+
+export function updateCode(id: string, patch: Partial<Pick<CodeSession, 'title' | 'model' | 'permission'>>): void {
+  const s = get(id)
+  if (!s) return
+  if (patch.model && !MODEL_RE.test(patch.model)) throw new Error('modelo inválido')
+  if (patch.model && patch.model !== s.model) push(s, { role: 'result', text: `Modelo trocado para ${patch.model}` })
+  Object.assign(s, patch)
+  changed(id)
+}
+
+export function deleteCode(id: string): void {
+  stopCode(id)
+  sessions = sessions.filter((s) => s.id !== id)
+  save()
+}
+
+// ---------- ambientes ----------
+
+function run(cmd: string, args: string[], timeout = 20_000): Promise<{ ok: boolean; out: string }> {
+  return new Promise((res) =>
+    execFile(cmd, args, { timeout, windowsHide: true, encoding: 'buffer' }, (err, stdout) => {
+      // wsl.exe -l escreve em UTF-16; o resto em UTF-8
+      const buf = stdout as unknown as Buffer
+      const out = buf.includes(0) ? buf.toString('utf16le') : buf.toString('utf8')
+      res({ ok: !err, out })
+    })
+  )
+}
+
+export async function codeEnvs(refresh = false): Promise<CodeEnvInfo> {
+  if (envCache && !refresh) return envCache
+  const info: CodeEnvInfo = { windowsClaude: !!(await findClaude()), distros: [], terminal: false }
+  if (process.platform === 'win32') {
+    info.terminal = (await run('where', ['wt.exe'])).ok
+    const l = await run('wsl.exe', ['-l', '-q'])
+    const names = l.ok
+      ? l.out.split(/\r?\n/).map((n) => n.replace(/\0/g, '').trim()).filter((n) => n && !/^docker-desktop/i.test(n))
+      : []
+    for (const name of names) {
+      const c = await run('wsl.exe', ['-d', name, '--', 'bash', '-lc', 'command -v claude'], 60_000)
+      info.distros.push({ name, claude: c.ok && c.out.trim().length > 0 })
+    }
+  }
+  envCache = info
+  return info
+}
+
+// ---------- execução ----------
+
+const rel = (s: CodeSession, p: unknown): string => {
+  const str = String(p ?? '')
+  const base = s.dir.replace(/[\\/]+$/, '')
+  return str.startsWith(base) ? str.slice(base.length).replace(/^[\\/]/, '') || '.' : str
+}
+
+function describeTool(s: CodeSession, name: string, input: Record<string, unknown>): string {
+  switch (name) {
+    case 'Read': return `Lendo ${rel(s, input.file_path)}`
+    case 'Write': return `Criando ${rel(s, input.file_path)}`
+    case 'Edit':
+    case 'MultiEdit':
+    case 'NotebookEdit': return `Editando ${rel(s, input.file_path ?? input.notebook_path)}`
+    case 'Bash':
+    case 'PowerShell': return `Rodando \`${String(input.command ?? '').slice(0, 160)}\``
+    case 'Glob': return `Procurando arquivos ${String(input.pattern ?? '')}`
+    case 'Grep': return `Buscando “${String(input.pattern ?? '').slice(0, 60)}”`
+    case 'WebFetch': return `Lendo ${String(input.url ?? 'página')}`
+    case 'WebSearch': return `Pesquisando “${String(input.query ?? '')}”`
+    case 'TodoWrite': return 'Atualizando a lista de tarefas'
+    case 'Task':
+    case 'Agent': return `Subagente: ${String(input.description ?? '')}`
+    default: return name.startsWith('mcp__') ? `Ferramenta ${name.replace(/^mcp__/, '').replace(/__/g, ' → ')}` : name
+  }
+}
+
+function claudeArgs(s: CodeSession): string[] {
+  const args = ['-p', '--output-format', 'stream-json', '--verbose', '--model', s.model, '--permission-mode', s.permission]
+  if (s.claudeSessionId && SID_RE.test(s.claudeSessionId)) args.push('--resume', s.claudeSessionId)
+  if (s.permission === 'acceptEdits') {
+    const allowed = getSettings().codeAllowedCommands.filter(Boolean)
+    if (allowed.length) args.push('--allowedTools', ...allowed) // variádico: precisa ser o último
+  }
+  return args
+}
+
+export async function sendCode(id: string, prompt: string, origin: 'app' | 'voz' = 'app'): Promise<{ text: string; error?: string }> {
+  const s = get(id)
+  if (!s) return { text: '', error: 'conversa não encontrada' }
+  if (s.running) return { text: '', error: 'O Claude ainda está trabalhando nessa conversa.' }
+  const text = prompt.trim()
+  if (!text) return { text: '', error: 'mensagem vazia' }
+
+  let cmd: string
+  let args: string[]
+  let cwd: string | undefined
+  if (s.env === 'wsl') {
+    if (!s.distro) return { text: '', error: 'distro do WSL não definida' }
+    cmd = 'wsl.exe'
+    // bash -lc carrega o PATH do usuário (o instalador do Claude usa ~/.local/bin)
+    args = ['-d', s.distro, '--cd', s.dir, '--', 'bash', '-lc', 'exec claude "$@"', 'claude', ...claudeArgs(s)]
+  } else {
+    const exe = await findClaude()
+    if (!exe) return { text: '', error: 'Claude Code não encontrado no Windows.' }
+    if (!fs.existsSync(s.dir)) return { text: '', error: `Pasta não encontrada: ${s.dir}` }
+    cmd = exe
+    args = claudeArgs(s)
+    cwd = realDir(s.dir)
+  }
+
+  push(s, { role: 'user', text, model: s.model })
+  s.running = true
+  changed(id)
+
+  return new Promise((resolve) => {
+    const p = spawn(cmd, args, { cwd, windowsHide: true })
+    procs.set(id, p)
+    let finalText = ''
+    let error: string | undefined
+    let stderr = ''
+
+    readline.createInterface({ input: p.stdout! }).on('line', (line) => {
+      let ev: Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
+      try {
+        ev = JSON.parse(line)
+      } catch {
+        return
+      }
+      if (ev.type === 'system' && ev.subtype === 'init' && ev.session_id) {
+        s.claudeSessionId = ev.session_id
+        changed(id)
+      } else if (ev.type === 'assistant') {
+        for (const c of ev.message?.content ?? []) {
+          if (c.type === 'text' && c.text?.trim()) push(s, { role: 'assistant', text: c.text.trim(), model: s.model })
+          if (c.type === 'tool_use') push(s, { role: 'tool', text: describeTool(s, c.name, c.input ?? {}) })
+        }
+      } else if (ev.type === 'result') {
+        if (ev.session_id) s.claudeSessionId = ev.session_id
+        finalText = String(ev.result ?? '')
+        if (ev.is_error) error = finalText || 'O Claude terminou com erro.'
+        push(s, {
+          role: ev.is_error ? 'error' : 'result',
+          text: ev.is_error ? error! : 'Concluído',
+          costUsd: ev.total_cost_usd,
+          durationMs: ev.duration_ms,
+          model: s.model
+        })
+      }
+    })
+    p.stderr?.on('data', (d) => (stderr += String(d)))
+    p.on('error', (e) => (error = e.message))
+    p.on('close', (code) => {
+      procs.delete(id)
+      s.running = false
+      if (code !== 0 && !finalText && !error) {
+        const st = stderr.trim()
+        error = /command not found|claude: not found/i.test(st)
+          ? 'O Claude não está instalado nesse WSL. Use o botão “Instalar no WSL”.'
+          : st.slice(-400) || (code === null ? 'Interrompido.' : `O Claude saiu com código ${code}.`)
+        push(s, { role: 'error', text: error })
+      }
+      changed(id)
+      const result = { text: finalText, error }
+      finished(s, result, origin)
+      resolve(result)
+    })
+    p.stdin?.end(text)
+  })
+}
+
+export function stopCode(id: string): void {
+  const p = procs.get(id)
+  if (!p?.pid) return
+  // mata a árvore inteira (wsl.exe e o claude lá dentro)
+  if (process.platform === 'win32') execFile('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true })
+  else p.kill('SIGTERM')
+}
+
+export function stopAllCode(): void {
+  for (const id of procs.keys()) stopCode(id)
+}
+
+/** Continua a mesma conversa no Windows Terminal, interativa. */
+export async function openCodeTerminal(id: string): Promise<{ error?: string }> {
+  const s = get(id)
+  if (!s) return { error: 'conversa não encontrada' }
+  if (!(await codeEnvs()).terminal) return { error: 'Windows Terminal não encontrado (instale pela Microsoft Store).' }
+  const claudeFlags = ['--model', s.model, '--permission-mode', s.permission]
+  if (s.claudeSessionId && SID_RE.test(s.claudeSessionId)) claudeFlags.unshift('--resume', s.claudeSessionId)
+  let args: string[]
+  if (s.env === 'wsl') {
+    // valores já validados (uuid, modelo, modo), seguros dentro do comando do bash
+    args = ['wsl.exe', '-d', s.distro!, '--cd', s.dir, '--', 'bash', '-lc', `claude ${claudeFlags.join(' ')}; exec bash`]
+  } else {
+    const exe = await findClaude()
+    if (!exe) return { error: 'Claude Code não encontrado no Windows.' }
+    args = ['-d', s.dir, exe, ...claudeFlags]
+  }
+  spawn('wt.exe', args, { detached: true, stdio: 'ignore', windowsHide: false }).unref()
+  return {}
+}
+
+/** Abre um terminal no WSL que instala o Claude Code e já pede o login. */
+export function installClaudeInWsl(distro: string): void {
+  if (!/^[\w.-]+$/.test(distro)) return
+  spawn(
+    'wt.exe',
+    ['wsl.exe', '-d', distro, '--', 'bash', '-lc', 'curl -fsSL https://claude.ai/install.sh | bash && ~/.local/bin/claude; exec bash'],
+    { detached: true, stdio: 'ignore' }
+  ).unref()
+  envCache = null
+}
+
+/** Para a voz: acha a conversa pelo nome do projeto, ou a mais recente. */
+export function findCodeSession(query?: string): CodeSession | undefined {
+  const list = listCode()
+  if (!query) return list[0]
+  const n = (x: string): string => x.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+  const q = n(query)
+  return list.find((s) => n(s.title).includes(q) || n(path.basename(s.dir)).includes(q))
+}

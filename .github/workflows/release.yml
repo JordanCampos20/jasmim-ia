@@ -1,0 +1,42 @@
+# Publica uma release no GitHub quando uma tag vX.Y.Z é enviada.
+# Os apps instalados encontram a release pelo latest.yml e se atualizam sozinhos.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Conferir versão x tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          PKG="v$(node -p "require('./package.json').version")"
+          if [ "$PKG" != "${GITHUB_REF_NAME}" ]; then
+            echo "A tag ${GITHUB_REF_NAME} não bate com a versão do package.json ($PKG)."
+            exit 1
+          fi
+
+      # --ignore-scripts: o preinstall do msedge-tts (only-allow pnpm) quebraria o npm ci
+      - run: npm ci --ignore-scripts
+
+      - run: npm run typecheck
+
+      - name: Gerar e publicar o instalador
+        run: npm run release:win
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

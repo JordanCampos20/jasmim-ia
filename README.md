@@ -1,0 +1,425 @@
+<div align="center">
+
+<img src="resources/icon.png" alt="Jasmim" width="120" />
+
+# Jasmim
+
+**Assistente pessoal de voz para desktop, em português, com uma barra no topo da tela.**
+
+Fale "Ei, Jasmim", peça uma música, o clima, um lembrete ou até uma alteração de código, e ela responde em voz alta.
+
+<!-- Troque JordanCampos20/jasmim-ia pelo caminho do repositório no GitHub -->
+[![GitHub stars](https://img.shields.io/github/stars/JordanCampos20/jasmim-ia?style=for-the-badge&logo=github&color=f5c518)](https://github.com/JordanCampos20/jasmim-ia/stargazers)
+[![GitHub forks](https://img.shields.io/github/forks/JordanCampos20/jasmim-ia?style=for-the-badge&logo=github)](https://github.com/JordanCampos20/jasmim-ia/network/members)
+[![GitHub issues](https://img.shields.io/github/issues/JordanCampos20/jasmim-ia?style=for-the-badge)](https://github.com/JordanCampos20/jasmim-ia/issues)
+[![GitHub pull requests](https://img.shields.io/github/issues-pr/JordanCampos20/jasmim-ia?style=for-the-badge)](https://github.com/JordanCampos20/jasmim-ia/pulls)
+[![License](https://img.shields.io/github/license/JordanCampos20/jasmim-ia?style=for-the-badge)](LICENSE)
+
+[![Release](https://img.shields.io/github/v/release/JordanCampos20/jasmim-ia?style=flat-square&include_prereleases)](https://github.com/JordanCampos20/jasmim-ia/releases)
+[![Downloads](https://img.shields.io/github/downloads/JordanCampos20/jasmim-ia/total?style=flat-square)](https://github.com/JordanCampos20/jasmim-ia/releases)
+[![Last commit](https://img.shields.io/github/last-commit/JordanCampos20/jasmim-ia?style=flat-square)](https://github.com/JordanCampos20/jasmim-ia/commits)
+[![Contributors](https://img.shields.io/github/contributors/JordanCampos20/jasmim-ia?style=flat-square)](https://github.com/JordanCampos20/jasmim-ia/graphs/contributors)
+![Electron](https://img.shields.io/badge/Electron-33-47848F?style=flat-square&logo=electron&logoColor=white)
+![React](https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black)
+![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?style=flat-square&logo=typescript&logoColor=white)
+![Platforms](https://img.shields.io/badge/plataformas-Windows%20%7C%20macOS-lightgrey?style=flat-square)
+
+[Recursos](#-recursos) ·
+[Instalação](#-instalação) ·
+[Configuração](#%EF%B8%8F-configuração) ·
+[Arquitetura](#-arquitetura) ·
+[Contribuir](#-como-contribuir) ·
+[Roadmap](#%EF%B8%8F-roadmap)
+
+</div>
+
+---
+
+## 📖 Sumário
+
+- [Sobre](#-sobre)
+- [Recursos](#-recursos)
+- [Instalação](#-instalação)
+- [Configuração](#%EF%B8%8F-configuração)
+- [Comandos de voz](#%EF%B8%8F-comandos-de-voz)
+- [Cérebros suportados](#-cérebros-suportados)
+- [Modo Código (Claude Code)](#-modo-código-claude-code)
+- [App no celular](#-app-no-celular)
+- [Arquitetura](#-arquitetura)
+- [Scripts](#-scripts)
+- [Gerar o instalador](#-gerar-o-instalador)
+- [Atualizações automáticas](#-atualizações-automáticas)
+- [Privacidade e dados](#-privacidade-e-dados)
+- [Solução de problemas](#-solução-de-problemas)
+- [Roadmap](#%EF%B8%8F-roadmap)
+- [Como contribuir](#-como-contribuir)
+- [Licença](#-licença)
+
+---
+
+## 💡 Sobre
+
+A **Jasmim** é uma assistente de voz que roda no seu computador. Ela fica numa barra discreta no topo da tela e responde por voz e com cards visuais. Ela foi feita em português do Brasil.
+
+Ela é **gratuita para usar**: o cérebro pode ser a API grátis da Groq, um modelo local no Ollama ou o Claude Code já instalado na sua máquina (usa a sua assinatura e dispensa chave). A voz neural também é grátis e não pede chave.
+
+## ✨ Recursos
+
+| | Recurso | Descrição |
+|---|---|---|
+| 🎙️ | **"Ei, Jasmim"** | Palavra de ativação offline com [Vosk](https://alphacephei.com/vosk/) (modelo PT de ~32 MB, baixado uma vez). |
+| ⌨️ | **Atalho global** | `Ctrl+Shift+Space` (configurável) para falar a qualquer momento. |
+| 🧠 | **Vários cérebros** | Groq, Gemini, OpenAI, Ollama ou Claude Code, com troca automática quando um falha ou bate o limite. |
+| 🗣️ | **Voz neural** | Vozes neurais pt-BR (Francisca, Thalita, Antonio). Se o serviço falhar, ela usa a voz do sistema. |
+| 📝 | **Transcrição** | Whisper via Groq/OpenAI, ou offline pelo Vosk quando não há chave. |
+| 🎵 | **Tocando agora** | Mostra e controla a música de qualquer player (Spotify, navegador, SimpMusic…). |
+| 🌦️ | **Clima** | Card com temperatura, sensação, chuva e as próximas horas ([Open-Meteo](https://open-meteo.com/), sem chave). |
+| ⏰ | **Lembretes** | "Me lembra de ligar pra minha mãe em 20 minutos" vira uma notificação. |
+| 🧩 | **Memória de longo prazo** | Guarda fatos sobre você (gostos, rotina, trabalho) e usa nas próximas conversas. |
+| 💻 | **Modo Código** | Repassa pedidos de programação ao Claude Code, no Windows ou no WSL, e anuncia por voz quando termina. |
+| 📱 | **App no celular** | PWA na rede local via QR Code, com voz, texto, controle de música e lembretes. |
+| 🚀 | **Apps e sites** | Abre Spotify, Chrome, calculadora, WhatsApp, YouTube, Gmail e outros, e faz pesquisas no Google. |
+
+## 📦 Instalação
+
+### Baixar o instalador
+
+Baixe o `Jasmim-Setup-<versão>.exe` na página de [Releases](https://github.com/JordanCampos20/jasmim-ia/releases).
+
+> [!NOTE]
+> O instalador ainda não é assinado. O Windows SmartScreen vai mostrar um aviso: clique em **Mais informações → Executar assim mesmo**.
+
+### Rodar a partir do código
+
+**Pré-requisitos**
+
+- [Node.js](https://nodejs.org/) 20 ou mais novo
+- npm
+- Windows 10/11 ou macOS
+- *(opcional)* [Claude Code](https://docs.anthropic.com/en/docs/claude-code) instalado, para o cérebro Claude e o Modo Código
+- *(opcional)* [Ollama](https://ollama.com/), para rodar 100% local
+
+```bash
+git clone https://github.com/JordanCampos20/jasmim-ia.git
+cd jasmim-ia
+npm install
+npm run dev
+```
+
+## ⚙️ Configuração
+
+A configuração leva uns 5 minutos.
+
+1. **Ajustes:** seu nome, a cidade do clima e o atalho para falar (padrão `Ctrl+Shift+Space`).
+2. **Cérebro:** escolha um.
+   - **Claude (no PC):** usa o Claude Code instalado e a sua assinatura, sem chave. Modo **"Eu escolho" → Claude**.
+   - **Automático grátis:** cole uma chave da Groq ([console.groq.com/keys](https://console.groq.com/keys)). Se quiser, adicione uma do Gemini como reserva.
+   - **Local:** aponte para o seu Ollama (padrão `http://localhost:11434`).
+3. **Voz:**
+   - Com a chave Groq, a transcrição usa o Whisper, que é mais preciso.
+   - Sem chave, ela usa o modelo offline de **Ajustes → Chamar pelo nome**.
+4. **Chamar pelo nome:** em **Ajustes**, ligue "Ei, Jasmim". O ponto verde na barra mostra que ela está ouvindo.
+5. **Celular:** em **Celular**, ligue e escaneie o QR Code no mesmo Wi-Fi (veja [App no celular](#-app-no-celular)).
+
+## 🗣️ Comandos de voz
+
+Alguns exemplos do que dá para pedir:
+
+| Você diz | O que acontece |
+|---|---|
+| "Ei Jasmim, toca AC/DC" | Abre o Spotify buscando AC/DC |
+| "Pula essa música" / "aumenta o volume" | Controla a mídia e o volume do PC |
+| "O que está tocando?" | Diz a música e o artista atuais |
+| "Como está o tempo amanhã em Curitiba?" | Mostra o card do clima e comenta o essencial |
+| "Me lembra de tirar o bolo do forno em 30 minutos" | Agenda uma notificação |
+| "Minha namorada se chama Ana" | Salva na memória de longo prazo |
+| "Abre o WhatsApp" / "abre github.com" | Abre o app ou o site |
+| "Pesquisa receita de pão de queijo" | Abre a pesquisa no Google |
+| "Pede pro Claude criar os testes do projeto loja" | Repassa o pedido ao Claude Code e avisa quando terminar |
+| "O que o Claude está fazendo?" | Diz o status das conversas de código |
+
+## 🧠 Cérebros suportados
+
+| Provedor | Modelo padrão | Custo | Chave |
+|---|---|---|---|
+| [Groq](https://console.groq.com/) | `openai/gpt-oss-120b` | Grátis (com limites) | Sim |
+| [Gemini](https://aistudio.google.com/) | `gemini-2.5-flash` | Grátis (com limites) | Sim |
+| [OpenAI](https://platform.openai.com/) | `gpt-4.1-mini` | Pago | Sim |
+| [Ollama](https://ollama.com/) | `llama3.1` | Grátis, local | Não |
+| [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | `haiku` | Sua assinatura | Não |
+
+**Modos:**
+
+- **Automático:** tenta Groq → Gemini → OpenAI, nessa ordem, com as chaves que você tiver. Se um falhar, passa para o próximo. Sem nenhuma chave, usa o Claude Code se ele estiver instalado.
+- **Eu escolho:** usa só o provedor que você escolher.
+- **Local:** usa só o Ollama.
+
+Os provedores de nuvem usam a API compatível com OpenAI (`/chat/completions` com *tool calling*). O Claude Code roda em modo `-p` e responde num protocolo JSON (`{fala, acoes}`) que o app executa.
+
+## 💻 Modo Código (Claude Code)
+
+Na tela **Código** você cria conversas de programação ligadas a uma pasta de projeto:
+
+- **Ambiente:** Windows ou qualquer distro do **WSL**.
+- **Permissões:** os mesmos modos do Claude Code (`plan`, `acceptEdits`, `bypassPermissions`).
+- **Comandos liberados:** lista configurável no formato `--allowedTools` (ex.: `Bash(npm test:*)`, `Bash(git diff:*)`).
+- **Troca de modelo no meio da conversa:** usa `--resume <sessão> --model <novo>`.
+- **Por voz:** peça "pede pro Claude…". Ele trabalha em segundo plano e a Jasmim resume o resultado numa frase falada.
+- **Abrir no terminal:** continua a mesma sessão num terminal de verdade.
+
+## 📱 App no celular
+
+O PC serve uma página (PWA) por HTTPS na rede local. O QR Code leva um **token secreto**, e toda chamada à API exige esse token.
+
+1. Em **Celular**, ligue o recurso e escaneie o QR no mesmo Wi-Fi.
+2. Aceite o aviso de certificado autoassinado (**Avançado → Continuar**).
+3. Se o Windows perguntar, libere o app no Firewall (**rede privada**).
+
+No celular dá para conversar por voz ou texto, controlar a música e ver ou criar lembretes. Se o token vazar, gere outro em **Celular → Gerar novo token**.
+
+## 🏗️ Arquitetura
+
+```
+┌───────────────────────────── Electron ─────────────────────────────┐
+│                                                                    │
+│  Renderer (React)                    Main (Node.js)                │
+│  ┌──────────────────┐   IPC    ┌──────────────────────────────┐   │
+│  │ Barra (bar.html) │◀───────▶│ assistant.ts  → cadeia de     │   │
+│  │  wake · gravação │ preload  │               cérebros        │   │
+│  │  fala · cards    │          │ tools.ts      → ferramentas   │   │
+│  ├──────────────────┤          │ claude*.ts    → Claude Code   │   │
+│  │ App (index.html) │          │ code.ts       → Modo Código   │   │
+│  │  Início, Conversa│          │ media.ts      → tocando agora │   │
+│  │  Código, Cérebro │          │ tts.ts        → voz neural    │   │
+│  │  Memória, ...    │          │ wakeword.ts   → modelo Vosk   │   │
+│  └──────────────────┘          │ companion.ts  → servidor HTTPS│   │
+│                                │ store.ts      → dados/chaves  │   │
+│                                └──────────────────────────────┘   │
+└────────────────────────────────────────────────────────────────────┘
+          ▲                                   │
+          │ HTTPS + token (rede local)        ▼
+     📱 PWA no celular           Groq · Gemini · OpenAI · Ollama · Claude Code
+```
+
+### Estrutura de pastas
+
+```
+src/
+├── main/                 # Processo principal (Node/Electron)
+│   ├── index.ts          # Janelas, atalho global, IPC, bandeja
+│   ├── assistant.ts      # Cadeia de cérebros, prompt, transcrição
+│   ├── tools.ts          # Ferramentas (música, clima, apps, lembretes…)
+│   ├── claude.ts         # Localiza e executa o Claude Code
+│   ├── claude-brain.ts   # Protocolo JSON {fala, acoes} para o Claude
+│   ├── code.ts           # Conversas do Modo Código (Windows/WSL)
+│   ├── media.ts          # "Tocando agora" (GSMTC no Windows, AppleScript no Mac)
+│   ├── tts.ts            # Voz neural
+│   ├── wakeword.ts       # Download e servidor do modelo Vosk
+│   ├── companion.ts      # Servidor HTTPS do app no celular
+│   ├── companion-page.ts # PWA servida ao celular
+│   ├── cert.ts           # Certificado autoassinado
+│   ├── updater.ts        # Atualização automática (GitHub Releases)
+│   └── store.ts          # Configurações, histórico, memória, chaves
+├── preload/              # Ponte segura (contextBridge) → window.jasmim
+├── renderer/
+│   ├── index.html        # Janela principal
+│   ├── bar.html          # Barra do topo
+│   └── src/
+│       ├── app/          # Páginas: Home, Chat, Code, Brain, Memory, Reminders, Phone, Settings
+│       ├── bar/          # Barra, gravação, fala, wake word
+│       └── components/   # NowPlaying, WeatherCard
+└── shared/types.ts       # Tipos compartilhados entre main e renderer
+resources/
+├── icon.png
+└── media-win.ps1         # Leitor de mídia do Windows (PowerShell)
+```
+
+### Como adicionar uma ferramenta
+
+1. Declare a ferramenta em `TOOL_DEFS` em [`src/main/tools.ts`](src/main/tools.ts) com `fn(nome, descrição, parâmetros, obrigatórios)`.
+2. Implemente o `case` correspondente em `runTool()`, retornando `{ data, card? }`.
+3. Pronto: ela já fica disponível para todos os cérebros, inclusive o Claude Code (o protocolo JSON é gerado a partir de `TOOL_DEFS`).
+
+> [!IMPORTANT]
+> Nunca passe texto livre do modelo para um comando do sistema. Use alvos fixos (como o mapa `APPS`) e valide URLs.
+
+## 📜 Scripts
+
+| Script | Descrição |
+|---|---|
+| `npm run dev` | Roda em modo desenvolvimento com hot reload |
+| `npm run build` | Compila main, preload e renderer para `out/` |
+| `npm start` | Roda a versão compilada |
+| `npm run typecheck` | Checa os tipos com o TypeScript |
+| `npm run dist:win` | Gera `dist/Jasmim-Setup-<versão>.exe` |
+| `npm run dist:mac` | Gera o `.dmg` (só funciona rodando num Mac) |
+| `npm run release:win` | Gera e **publica** a release no GitHub (precisa de `GH_TOKEN`) |
+| `npm run release:mac` | Mesmo que o anterior, no Mac |
+
+## 📦 Gerar o instalador
+
+```bash
+npm run dist:win   # gera dist/Jasmim-Setup-<versão>.exe
+npm run dist:mac   # só funciona rodando num Mac
+```
+
+Esses comandos geram o instalador localmente, sem publicar nada.
+
+## 🔄 Atualizações automáticas
+
+A Jasmim se atualiza sozinha a partir das **Releases do GitHub**, usando o [electron-updater](https://www.electron.build/auto-update). Quem já instalou não precisa baixar nem reinstalar nada.
+
+**Como funciona para o usuário:**
+
+1. 15 segundos depois de abrir, e depois a cada 6 horas, o app consulta a última release.
+2. Se houver versão nova, ele baixa **só o que mudou** (download diferencial via `.blockmap`) em segundo plano.
+3. Quando termina, aparece uma notificação. Em **Ajustes → Atualizações** fica o botão **Reiniciar e atualizar**.
+4. O app fecha, instala em **modo silencioso** (sem as telas do instalador) e abre de novo na versão nova. Se o usuário não clicar, a atualização é instalada quando ele sair do app.
+
+A checagem automática pode ser desligada em **Ajustes → Atualizações**, e o botão **Procurar agora** força uma checagem.
+
+**Fork?** O repositório de onde vêm as atualizações fica em [`electron-builder.yml`](electron-builder.yml). Num fork, troque `owner`/`repo` pelo seu:
+
+```yaml
+publish:
+  provider: github
+  owner: JordanCampos20
+  repo: jasmim-ia
+```
+
+> [!IMPORTANT]
+> O repositório precisa ser **público**. Num repositório privado, os apps instalados não conseguem ler as releases sem um token.
+
+### Publicar uma nova versão
+
+**Opção 1: GitHub Actions (recomendado).** O workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) gera e publica a release quando uma tag é enviada:
+
+```bash
+npm version patch          # 0.1.0 → 0.1.1 (cria o commit e a tag v0.1.1)
+git push --follow-tags
+```
+
+**Opção 2: da sua máquina.** Crie um [token do GitHub](https://github.com/settings/tokens) com permissão `repo` (ou `contents: write`) e rode:
+
+```powershell
+$env:GH_TOKEN = "ghp_..."
+npm run release:win
+```
+
+Os dois caminhos sobem para a release o `Jasmim-Setup-<versão>.exe`, o `.blockmap` e o `latest.yml`. O `latest.yml` é o arquivo que os apps instalados consultam.
+
+> [!NOTE]
+> A versão do `package.json` precisa ser **maior** que a instalada, senão o app não a considera uma atualização. No **macOS**, a atualização automática só funciona com o app **assinado e notarizado** pela Apple.
+
+## 🔒 Privacidade e dados
+
+- Os dados ficam **só no seu computador**:
+  - Windows: `%APPDATA%\Jasmim`
+  - macOS: `~/Library/Application Support/Jasmim`
+- As chaves de API são **criptografadas** com o `safeStorage` do sistema operacional.
+- A palavra de ativação ("Ei, Jasmim") é reconhecida **offline**. O áudio só sai do PC depois da ativação, e só se você usar a transcrição na nuvem.
+- O texto das conversas é enviado ao provedor de cérebro que você escolher. Com Ollama, nada sai da sua máquina.
+- A voz neural usa um serviço não oficial da Microsoft (o mesmo do "Ler em voz alta" do Edge). Para não usá-lo, troque para a voz do sistema em **Ajustes**.
+
+## 🛠️ Solução de problemas
+
+<details>
+<summary><b>O build falha com <code>Cannot create symbolic link</code> (winCodeSign)</b></summary>
+
+Extraia o pacote sem a pasta `darwin` em `%LOCALAPPDATA%\electron-builder\Cache\winCodeSign\winCodeSign-2.6.0`, ou ative o **Modo de Desenvolvedor** do Windows.
+</details>
+
+<details>
+<summary><b>O celular não conecta</b></summary>
+
+- Confirme que o PC e o celular estão no mesmo Wi-Fi.
+- Libere o Jasmim no Firewall do Windows para **redes privadas**.
+- Aceite o certificado autoassinado no navegador do celular.
+- Algumas portas ficam reservadas pelo Hyper-V/WSL. O app tenta várias (38765, 38766, 38767, 18765, 8787) e guarda a que funcionou.
+</details>
+
+<details>
+<summary><b>"Nenhum cérebro configurado"</b></summary>
+
+Abra a tela **Cérebro** e cole uma chave (a da Groq é grátis), ou instale o Claude Code, ou mude para o modo **Local** com o Ollama rodando.
+</details>
+
+<details>
+<summary><b>"Ei, Jasmim" não funciona</b></summary>
+
+Em **Ajustes → Chamar pelo nome**, baixe o modelo offline e ligue a opção. O ponto verde na barra indica que ela está ouvindo. Confira também a permissão de microfone do sistema.
+</details>
+
+<details>
+<summary><b>"Tocando agora" não aparece no Mac</b></summary>
+
+No macOS só o Spotify e o app Música são suportados (o MediaRemote geral é fechado a partir do macOS 15.4). Permita o controle de automação quando o sistema perguntar.
+</details>
+
+## 🗺️ Roadmap
+
+- [ ] Instalador assinado (Windows e macOS)
+- [x] Atualização automática pelo GitHub Releases
+- [ ] Suporte a Linux
+- [ ] Controle de volume no macOS
+- [ ] Integração com calendário
+- [ ] Mais idiomas além do português
+- [ ] Sistema de plugins para ferramentas de terceiros
+
+Tem uma ideia? [Abra uma issue](https://github.com/JordanCampos20/jasmim-ia/issues/new).
+
+## 🤝 Como contribuir
+
+Contribuições são muito bem-vindas!
+
+1. Faça um **fork** do projeto.
+2. Crie uma branch: `git checkout -b feat/minha-feature`.
+3. Faça commits seguindo o [Conventional Commits](https://www.conventionalcommits.org/pt-br/): `feat: adiciona ferramenta de calendário`.
+4. Rode `npm run typecheck` antes de abrir o PR.
+5. Faça push e abra um **Pull Request** descrevendo o que mudou e como testar.
+
+**Boas práticas do projeto:**
+
+- Textos da interface e falas em **português do Brasil**.
+- Respostas faladas curtas (1 a 2 frases), sem markdown.
+- Toda ferramenta nova deve validar a entrada e nunca executar texto livre no sistema.
+- Tipos compartilhados ficam em `src/shared/types.ts`.
+
+### Contribuidores
+
+<a href="https://github.com/JordanCampos20/jasmim-ia/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=JordanCampos20/jasmim-ia" alt="Contribuidores" />
+</a>
+
+## ⭐ Histórico de estrelas
+
+<a href="https://star-history.com/#JordanCampos20/jasmim-ia&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=JordanCampos20/jasmim-ia&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=JordanCampos20/jasmim-ia&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=JordanCampos20/jasmim-ia&type=Date" />
+  </picture>
+</a>
+
+## 🙏 Agradecimentos
+
+- [Electron](https://www.electronjs.org/) e [electron-vite](https://electron-vite.org/)
+- [Vosk](https://alphacephei.com/vosk/) e [vosk-browser](https://github.com/ccoreilly/vosk-browser), pelo reconhecimento offline
+- [msedge-tts](https://github.com/Migushthe2nd/MsEdgeTTS), pela voz neural
+- [Open-Meteo](https://open-meteo.com/), pelo clima gratuito
+- [Lucide](https://lucide.dev/), pelos ícones
+- [Groq](https://groq.com/), [Ollama](https://ollama.com/) e [Anthropic](https://www.anthropic.com/)
+
+## 📄 Licença
+
+Distribuído sob a licença **MIT**. Veja [`LICENSE`](LICENSE) para mais detalhes.
+
+<div align="center">
+
+---
+
+Feito com 💜 no Brasil
+
+**Se a Jasmim te ajudou, deixe uma ⭐ no repositório!**
+
+</div>

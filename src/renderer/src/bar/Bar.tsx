@@ -1,0 +1,324 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { AppState, Card, Page } from '../../../shared/types'
+import { WeatherCard } from '../components/WeatherCard'
+import { BarPanel } from './BarPanel'
+import { startRecording, type RecorderHandle } from './recorder'
+import { speak, stopSpeaking } from './speech'
+import { feedWake, pauseWake, resumeWake, startWake, stopWake, transcribeLocal, wakeRunning } from './wake'
+
+// Ganchos para o teste automatizado do wake word (alimenta áudio sem microfone real).
+;(window as unknown as Record<string, unknown>).__jasmimWake = { feedWake, wakeRunning, transcribeLocal }
+
+function ding(): void {
+  try {
+    const ctx = new AudioContext()
+    const o = ctx.createOscillator()
+    const g = ctx.createGain()
+    o.frequency.setValueAtTime(880, ctx.currentTime)
+    o.frequency.exponentialRampToValueAtTime(1320, ctx.currentTime + 0.08)
+    g.gain.setValueAtTime(0.0001, ctx.currentTime)
+    g.gain.exponentialRampToValueAtTime(0.12, ctx.currentTime + 0.02)
+    g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.18)
+    o.connect(g).connect(ctx.destination)
+    o.start()
+    o.stop(ctx.currentTime + 0.2)
+    o.onended = () => ctx.close()
+  } catch {
+    /* sem áudio: segue sem o som */
+  }
+}
+
+type Phase = 'idle' | 'panel' | 'listening' | 'transcribing' | 'thinking' | 'answer' | 'error'
+
+const BARS = 9
+const prettyKey = (k: string): string => k.replace('Control', 'Ctrl').replace('CommandOrControl', 'Ctrl').replace(/\+/g, ' + ')
+
+export function Bar(): JSX.Element {
+  const [app, setApp] = useState<AppState | null>(null)
+  const settings = app?.settings ?? null
+  const hoverTimer = useRef<number>()
+  const panelBusy = useRef(false)
+  const [wake, setWake] = useState<{ on: boolean; url: string }>({ on: false, url: '' })
+  const [wakeError, setWakeError] = useState('')
+  const voiceRef = useRef({ cloud: false, localUrl: '' })
+  const [phase, setPhase] = useState<Phase>('idle')
+  const [levels, setLevels] = useState<number[]>(Array(BARS).fill(0))
+  const [transcript, setTranscript] = useState('')
+  const [reply, setReply] = useState('')
+  const [card, setCard] = useState<Card | undefined>()
+  const recRef = useRef<RecorderHandle | null>(null)
+  const phaseRef = useRef<Phase>('idle')
+  const hideTimer = useRef<number>()
+  const boxRef = useRef<HTMLDivElement>(null)
+
+  phaseRef.current = phase
+
+  const refresh = useCallback(
+    () =>
+      window.jasmim.getState().then((s) => {
+        setApp(s)
+        voiceRef.current = { cloud: s.keysSet.groq || s.keysSet.openai, localUrl: s.wakeStatus === 'pronto' ? s.wakeModelUrl : '' }
+        const on = s.settings.wakeWord && s.wakeStatus === 'pronto'
+        setWake((w) => (w.on === on && w.url === s.wakeModelUrl ? w : { on, url: s.wakeModelUrl }))
+      }),
+    []
+  )
+  useEffect(() => {
+    refresh()
+    return window.jasmim.onDataChanged(refresh)
+  }, [refresh])
+
+  // A janela acompanha o tamanho do conteúdo.
+  useLayoutEffect(() => {
+    const el = boxRef.current
+    if (!el || !settings) return
+    const report = (): void => {
+      const r = el.getBoundingClientRect()
+      window.jasmim.setBarSize(Math.ceil(r.width) + 24, Math.ceil(r.height) + 20, settings.showBar || phase !== 'idle')
+    }
+    report()
+    const ro = new ResizeObserver(report)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [phase, settings])
+
+  const collapse = useCallback((delay: number) => {
+    window.clearTimeout(hideTimer.current)
+    hideTimer.current = window.setTimeout(() => {
+      setPhase('idle')
+      setTranscript('')
+      setReply('')
+      setCard(undefined)
+    }, delay)
+  }, [])
+
+  const showAnswer = useCallback(
+    (text: string, c?: Card) => {
+      setReply(text)
+      setCard(c)
+      setPhase('answer')
+      window.clearTimeout(hideTimer.current)
+      const linger = c ? 7000 : 2500
+      if (settings?.speak) speak(text, settings.voiceEngine, () => collapse(linger))
+      else collapse(Math.min(14000, 3500 + text.length * 45) + (c ? 4000 : 0))
+    },
+    [settings, collapse]
+  )
+
+  const fail = useCallback(
+    (msg: string) => {
+      setReply(msg)
+      setPhase('error')
+      collapse(6000)
+    },
+    [collapse]
+  )
+
+  const handleAudio = useCallback(
+    async (blob: Blob) => {
+      setPhase('transcribing')
+      const v = voiceRef.current
+      let t: { text: string; error?: string }
+      if (!v.cloud && v.localUrl) {
+        // Sem chave Groq/OpenAI: transcreve offline com o modelo do wake word.
+        t = await transcribeLocal(v.localUrl, blob)
+          .then((text) => ({ text }))
+          .catch((e) => ({ text: '', error: `Transcrição local falhou: ${e?.message ?? e}` }))
+      } else {
+        t = await window.jasmim.transcribe(await blob.arrayBuffer(), blob.type)
+      }
+      if (t.error) return fail(t.error)
+      if (!t.text) return fail('Não entendi. Tenta de novo?')
+      setTranscript(t.text)
+      setPhase('thinking')
+      const r = await window.jasmim.ask(t.text, 'voz')
+      if (r.error) return fail(r.error)
+      showAnswer(r.reply, r.card)
+    },
+    [fail, showAnswer]
+  )
+
+  const start = useCallback(async () => {
+    window.clearTimeout(hideTimer.current)
+    window.clearTimeout(hoverTimer.current)
+    stopSpeaking()
+    window.jasmim.setBarFocusable(false)
+    setTranscript('')
+    setReply('')
+    setCard(undefined)
+    setPhase('listening')
+    ding()
+    try {
+      recRef.current = await startRecording({
+        onLevel: (l) => setLevels((prev) => [...prev.slice(1), l]),
+        onDone: (blob, reason) => {
+          recRef.current = null
+          setLevels(Array(BARS).fill(0))
+          if (reason === 'cancelado') return collapse(0)
+          if (!blob) return fail('Não ouvi nada.')
+          handleAudio(blob)
+        }
+      })
+    } catch {
+      fail('Sem acesso ao microfone.')
+    }
+  }, [collapse, fail, handleAudio])
+
+  const toggle = useCallback(() => {
+    const p = phaseRef.current
+    if (p === 'listening') recRef.current?.stop()
+    else if (p === 'idle' || p === 'panel' || p === 'answer' || p === 'error') start()
+  }, [start])
+
+  useEffect(() => window.jasmim.onBarToggle(toggle), [toggle])
+  useEffect(() => window.jasmim.onBarAnnounce((text) => showAnswer(text)), [showAnswer])
+
+  // Áudio do celular sem chave Groq: transcreve aqui com o modelo offline.
+  useEffect(
+    () =>
+      window.jasmim.onTranscribeRequest(async (audio, mime) => {
+        const url = voiceRef.current.localUrl
+        if (!url) return { text: '', error: 'Modelo de voz offline não está baixado.' }
+        try {
+          return { text: await transcribeLocal(url, new Blob([audio], { type: mime })) }
+        } catch (e) {
+          return { text: '', error: `Transcrição offline falhou: ${(e as Error).message}` }
+        }
+      }),
+    []
+  )
+
+  // Wake word: liga/desliga conforme o ajuste e o nome da assistente.
+  const assistantName = settings?.assistantName ?? ''
+  const startRef = useRef(start)
+  startRef.current = start
+  useEffect(() => {
+    if (!wake.on || !assistantName) {
+      stopWake()
+      return
+    }
+    setWakeError('')
+    startWake(wake.url, assistantName, () => {
+      const p = phaseRef.current
+      if (p === 'idle' || p === 'panel' || p === 'error') startRef.current()
+    }).catch((e) => setWakeError(String(e?.message ?? e)))
+    return () => stopWake()
+  }, [wake, assistantName])
+
+  // Não escuta o próprio nome enquanto grava ou fala a resposta.
+  useEffect(() => {
+    if (phase === 'idle' || phase === 'panel' || phase === 'error') resumeWake()
+    else pauseWake()
+  }, [phase])
+
+  // Painel ao passar o mouse: abre com um pequeno atraso (para não abrir sem querer) e fecha ao sair.
+  const openPanel = (): void => {
+    window.clearTimeout(hoverTimer.current)
+    hoverTimer.current = window.setTimeout(() => {
+      if (phaseRef.current === 'idle') setPhase('panel')
+    }, 220)
+  }
+  const closePanel = useCallback(() => {
+    window.clearTimeout(hoverTimer.current)
+    panelBusy.current = false
+    window.jasmim.setBarFocusable(false)
+    setPhase((p) => (p === 'panel' ? 'idle' : p))
+  }, [])
+  const leavePanel = (): void => {
+    window.clearTimeout(hoverTimer.current)
+    hoverTimer.current = window.setTimeout(() => {
+      if (!panelBusy.current) closePanel()
+    }, 450)
+  }
+  const onBusy = useCallback((busy: boolean) => {
+    panelBusy.current = busy
+  }, [])
+  const openApp = (page: Page): void => {
+    closePanel()
+    window.jasmim.openApp(page)
+  }
+  // Esc fecha o painel; perder o foco com o painel vazio também.
+  useEffect(() => {
+    if (phase !== 'panel') return
+    const key = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') closePanel()
+    }
+    const blur = (): void => {
+      if (!panelBusy.current) closePanel()
+    }
+    window.addEventListener('keydown', key)
+    window.addEventListener('blur', blur)
+    return () => {
+      window.removeEventListener('keydown', key)
+      window.removeEventListener('blur', blur)
+    }
+  }, [phase, closePanel])
+
+  if (!settings || !app) return <div />
+  const name = settings.assistantName
+
+  return (
+    <div className="bar-stage">
+      <div ref={boxRef} className={`pill pill--${phase}`}>
+        {phase === 'idle' && (
+          <button
+            className="pill-idle"
+            onClick={start}
+            onMouseEnter={openPanel}
+            onMouseLeave={() => window.clearTimeout(hoverTimer.current)}
+            title={wakeError ? `Wake word com erro: ${wakeError}` : undefined}
+          >
+            <span className="orb" />
+            <span className="pill-name">{name}</span>
+            {wake.on && !wakeError && <span className="wake-dot" title={`Ouvindo “Ei, ${name}”`} />}
+            <kbd>{prettyKey(settings.hotkey)}</kbd>
+          </button>
+        )}
+
+        {phase === 'panel' && (
+          <div onMouseEnter={() => window.clearTimeout(hoverTimer.current)} onMouseLeave={leavePanel}>
+            <BarPanel state={app} wakeOn={wake.on && !wakeError} onMic={start} onOpen={openApp} onBusy={onBusy} />
+          </div>
+        )}
+
+        {phase === 'listening' && (
+          <div className="pill-row">
+            <span className="orb orb-live" />
+            <div className="wave">
+              {levels.map((l, i) => (
+                <span key={i} style={{ transform: `scaleY(${0.15 + l * 0.85})` }} />
+              ))}
+            </div>
+            <span className="pill-label">Ouvindo…</span>
+            <button className="pill-x" onClick={() => recRef.current?.cancel()} aria-label="Cancelar">
+              ×
+            </button>
+          </div>
+        )}
+
+        {(phase === 'transcribing' || phase === 'thinking') && (
+          <div className="pill-row">
+            <span className="orb orb-think" />
+            <span className="pill-text">{transcript || 'Transcrevendo…'}</span>
+            <span className="dots">
+              <i />
+              <i />
+              <i />
+            </span>
+          </div>
+        )}
+
+        {(phase === 'answer' || phase === 'error') && (
+          <div className="pill-answer" onClick={() => window.jasmim.openApp('conversa')}>
+            {transcript && <div className="pill-said">“{transcript}”</div>}
+            <div className="pill-row">
+              <span className={`orb ${phase === 'error' ? 'orb-error' : ''}`} />
+              <span className="pill-reply">{reply}</span>
+            </div>
+            {card?.type === 'weather' && <WeatherCard card={card} />}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

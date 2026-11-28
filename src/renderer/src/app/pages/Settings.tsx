@@ -1,0 +1,230 @@
+import { Volume2 } from 'lucide-react'
+import type { Settings } from '../../../../shared/types'
+import type { PageProps } from '../App'
+
+const VOICES = [
+  { id: 'pt-BR-FranciscaNeural', label: 'Francisca (feminina)' },
+  { id: 'pt-BR-ThalitaMultilingualNeural', label: 'Thalita (feminina, mais expressiva)' },
+  { id: 'pt-BR-AntonioNeural', label: 'Antonio (masculina)' }
+]
+
+let sample: HTMLAudioElement | null = null
+async function preview(userName: string, engine: Settings['voiceEngine']): Promise<void> {
+  const text = `Oi${userName && userName !== 'você' ? ', ' + userName : ''}! É assim que eu vou falar com você. Em que posso ajudar?`
+  sample?.pause()
+  if (engine === 'neural') {
+    const r = await window.jasmim.tts(text)
+    if (r.audio) {
+      sample = new Audio(URL.createObjectURL(new Blob([r.audio], { type: 'audio/mpeg' })))
+      sample.play()
+      return
+    }
+  }
+  const u = new SpeechSynthesisUtterance(text)
+  u.lang = 'pt-BR'
+  speechSynthesis.cancel()
+  speechSynthesis.speak(u)
+}
+
+export function SettingsPage({ state }: PageProps): JSX.Element {
+  const s = state.settings
+  const save = (patch: Partial<Settings>): void => {
+    window.jasmim.saveSettings(patch)
+  }
+
+  return (
+    <div className="page">
+      <div className="page-head">
+        <h2>Ajustes</h2>
+      </div>
+
+      <div className="panel form-grid">
+        <label>
+          Seu nome
+          <input defaultValue={s.userName} onBlur={(e) => save({ userName: e.target.value.trim() || 'você' })} />
+        </label>
+        <label>
+          Nome da assistente
+          <input defaultValue={s.assistantName} onBlur={(e) => save({ assistantName: e.target.value.trim() || 'Jasmim' })} />
+        </label>
+        <label>
+          Atalho para falar
+          <input defaultValue={s.hotkey} onBlur={(e) => save({ hotkey: e.target.value.trim() })} />
+          <span className={state.hotkeyOk ? 'muted small' : 'error small'}>
+            {state.hotkeyOk
+              ? 'Formato Electron, ex.: Control+Shift+Space, Alt+J, F9'
+              : 'Esse atalho não pôde ser registrado (já está em uso ou é inválido).'}
+          </span>
+        </label>
+        <label>
+          Cidade padrão (clima)
+          <input defaultValue={s.city} onBlur={(e) => save({ city: e.target.value.trim() })} />
+        </label>
+      </div>
+
+      <div className="panel toggles">
+        <Toggle label="Falar as respostas em voz alta" on={s.speak} set={(v) => save({ speak: v })} />
+        <Toggle label="Mostrar a barra no topo o tempo todo" on={s.showBar} set={(v) => save({ showBar: v })} />
+        <Toggle label="Abrir junto com o computador" on={s.openAtLogin} set={(v) => save({ openAtLogin: v })} />
+      </div>
+
+      <h4 className="section-label">Voz</h4>
+      <div className="panel form-grid">
+        <label>
+          Tipo de voz
+          <select value={s.voiceEngine} onChange={(e) => save({ voiceEngine: e.target.value as Settings['voiceEngine'] })}>
+            <option value="neural">Natural (neural, precisa de internet)</option>
+            <option value="sistema">Do Windows (robótica, offline)</option>
+          </select>
+        </label>
+        <label>
+          Voz
+          <select
+            value={s.voiceName}
+            disabled={s.voiceEngine !== 'neural'}
+            onChange={(e) => save({ voiceName: e.target.value })}
+          >
+            {VOICES.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Velocidade ({s.voiceRate > 0 ? '+' : ''}
+          {s.voiceRate}%)
+          <input
+            type="range"
+            min={-20}
+            max={40}
+            step={2}
+            value={s.voiceRate}
+            disabled={s.voiceEngine !== 'neural'}
+            onChange={(e) => save({ voiceRate: Number(e.target.value) })}
+          />
+        </label>
+        <div className="voice-test">
+          <button className="btn" onClick={() => preview(s.userName, s.voiceEngine)}>
+            <Volume2 size={15} /> Ouvir amostra
+          </button>
+        </div>
+      </div>
+
+      <h4 className="section-label">Programação (fora do WSL)</h4>
+      <div className="panel">
+        <p className="muted small" style={{ marginBottom: 8 }}>
+          Comandos que o Claude pode rodar sem perguntar no modo <strong>Editar arquivos</strong>. Um por linha, no formato do
+          Claude Code, ex.: <code>Bash(npm test:*)</code>. No modo “Tudo liberado” (recomendado só dentro do WSL) esta lista
+          não se aplica.
+        </p>
+        <textarea
+          className="allowed"
+          defaultValue={s.codeAllowedCommands.join('\n')}
+          onBlur={(e) =>
+            save({
+              codeAllowedCommands: e.target.value
+                .split('\n')
+                .map((x) => x.trim())
+                .filter(Boolean)
+            })
+          }
+        />
+      </div>
+
+      <h4 className="section-label">Atualizações</h4>
+      <UpdatePanel state={state} save={save} />
+
+      <h4 className="section-label">Chamar pelo nome</h4>
+      <div className="panel wake-panel">
+        <div className="grow">
+          <strong>“Ei, {s.assistantName}”</strong>
+          <p className="muted small">
+            Escuta o microfone o tempo todo, mas 100% offline: nada sai do PC até ela ouvir o nome. Usa um modelo de voz
+            em português (~32 MB), que também serve de transcrição offline quando não há chave Groq.
+          </p>
+          {state.wakeStatus === 'erro' && <p className="error small">Falhou: {state.wakeError}</p>}
+          {s.wakeWord && state.wakeStatus === 'pronto' && (
+            <p className="ok small">Ativo. O ponto verde na barra indica que ela está ouvindo.</p>
+          )}
+        </div>
+        {state.wakeStatus === 'pronto' ? (
+          <label className="toggle">
+            <input type="checkbox" checked={s.wakeWord} onChange={(e) => save({ wakeWord: e.target.checked })} />
+            <span className="switch" />
+          </label>
+        ) : (
+          <button
+            className="btn btn-primary"
+            disabled={state.wakeStatus === 'baixando'}
+            onClick={async () => {
+              await window.jasmim.downloadWakeModel()
+              save({ wakeWord: true })
+            }}
+          >
+            {state.wakeStatus === 'baixando' ? 'Baixando modelo…' : 'Baixar e ativar'}
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function UpdatePanel({ state, save }: { state: PageProps['state']; save: (p: Partial<Settings>) => void }): JSX.Element {
+  const u = state.update
+  const busy = u.status === 'checking' || u.status === 'downloading'
+  const when = u.checkedAt ? new Date(u.checkedAt).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : null
+  const line: Record<typeof u.status, JSX.Element> = {
+    dev: <p className="muted small">Em modo desenvolvimento as atualizações ficam desligadas.</p>,
+    idle: <p className="muted small">Ainda não procurou atualizações.</p>,
+    checking: <p className="muted small">Procurando atualizações…</p>,
+    latest: <p className="ok small">Você está na versão mais recente{when ? ` (checado em ${when})` : ''}.</p>,
+    downloading: (
+      <p className="muted small">
+        Baixando a versão {u.version}… {u.percent ?? 0}%
+      </p>
+    ),
+    ready: <p className="ok small">Versão {u.version} baixada. Reinicie para atualizar (leva poucos segundos).</p>,
+    error: <p className="error small">Não deu para atualizar: {u.error}</p>
+  }
+
+  return (
+    <div className="panel">
+      <div className="wake-panel">
+        <div className="grow">
+          <strong>Versão {u.current}</strong>
+          {line[u.status]}
+          {u.status === 'downloading' && (
+            <progress max={100} value={u.percent ?? 0} style={{ width: '100%', marginTop: 6 }} />
+          )}
+        </div>
+        {u.status === 'ready' ? (
+          <button className="btn btn-primary" onClick={() => window.jasmim.installUpdate()}>
+            Reiniciar e atualizar
+          </button>
+        ) : (
+          <button className="btn" disabled={busy || u.status === 'dev'} onClick={() => window.jasmim.checkUpdates()}>
+            {busy ? 'Aguarde…' : 'Procurar agora'}
+          </button>
+        )}
+      </div>
+      <div className="toggles" style={{ marginTop: 10 }}>
+        <Toggle
+          label="Procurar e baixar atualizações sozinha"
+          on={state.settings.autoUpdate}
+          set={(v) => save({ autoUpdate: v })}
+        />
+      </div>
+    </div>
+  )
+}
+
+function Toggle({ label, on, set }: { label: string; on: boolean; set: (v: boolean) => void }): JSX.Element {
+  return (
+    <label className="toggle">
+      <span>{label}</span>
+      <input type="checkbox" checked={on} onChange={(e) => set(e.target.checked)} />
+      <span className="switch" />
+    </label>
+  )
+}
