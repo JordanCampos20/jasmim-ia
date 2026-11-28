@@ -206,7 +206,10 @@ export interface JasmimApi {
   // código
   codeList(): Promise<CodeSession[]>
   codeEnvs(refresh?: boolean): Promise<CodeEnvInfo>
-  codeCreate(s: NewCodeSession): Promise<CodeSession>
+  /** A pasta do projeto existe (no Windows ou dentro do WSL)? */
+  codeDirExists(s: Pick<NewCodeSession, 'env' | 'distro' | 'dir'>): Promise<boolean>
+  /** createDir: cria a pasta (mkdir -p) se ela ainda não existir. */
+  codeCreate(s: NewCodeSession, createDir?: boolean): Promise<CodeSession>
   codeUpdate(id: string, patch: Partial<Pick<CodeSession, 'title' | 'model' | 'permission'>>): Promise<void>
   codeDelete(id: string): Promise<void>
   codeSend(id: string, prompt: string): Promise<void>

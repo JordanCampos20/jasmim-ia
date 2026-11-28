@@ -16,6 +16,7 @@ import { getSettings, newId } from './store'
 const MAX_MSGS = 600
 const MODEL_RE = /^[a-z0-9.\-[\]]+$/i
 const SID_RE = /^[0-9a-f-]{36}$/i
+const DIR_MISSING_EXIT = 86
 
 let sessions: CodeSession[] = []
 const procs = new Map<string, ChildProcess>()
@@ -79,12 +80,45 @@ function realDir(dir: string): string {
   }
 }
 
-export function createCode(input: NewCodeSession): CodeSession {
+/** No WSL: D:\GitHub\app -> /mnt/d/GitHub/app. Caminhos Linux ficam iguais. */
+function toWslPath(dir: string): string {
+  const m = dir.match(/^([a-z]):[\\/]*(.*)$/i)
+  if (!m) return dir
+  return `/mnt/${m[1].toLowerCase()}/${m[2].replace(/\\/g, '/')}`.replace(/\/+$/, '')
+}
+
+/** Roda um script curto no bash da distro. --exec passa os argumentos sem um shell no meio. */
+const wslBash = (distro: string, script: string, ...args: string[]): Promise<{ ok: boolean; out: string }> =>
+  run('wsl.exe', ['-d', distro, '--exec', 'bash', '-c', script, 'jasmim', ...args])
+
+function normalizeDir(input: Pick<NewCodeSession, 'env' | 'distro' | 'dir'>): string {
+  const dir = input.dir.trim()
+  if (input.env === 'windows') return dir
+  if (!input.distro || !/^[\w.-]+$/.test(input.distro)) throw new Error('distro do WSL inválida')
+  const linux = toWslPath(dir)
+  if (!linux.startsWith('/')) throw new Error('Use um caminho completo, ex.: /home/voce/projetos/app')
+  return linux
+}
+
+/** A pasta existe? Usado antes de criar a conversa, para oferecer criar a pasta. */
+export async function codeDirExists(input: Pick<NewCodeSession, 'env' | 'distro' | 'dir'>): Promise<boolean> {
+  const dir = normalizeDir(input)
+  if (input.env === 'windows') return fs.existsSync(dir) && fs.statSync(dir).isDirectory()
+  return (await wslBash(input.distro!, 'test -d "$1"', dir)).ok
+}
+
+export async function createCode(input: NewCodeSession, createDir = false): Promise<CodeSession> {
   if (!MODEL_RE.test(input.model)) throw new Error('modelo inválido')
-  if (input.env === 'windows') {
-    if (!fs.existsSync(input.dir)) throw new Error(`Pasta não encontrada: ${input.dir}`)
-    input = { ...input, dir: realDir(input.dir) }
+  input = { ...input, dir: normalizeDir(input) }
+  if (!(await codeDirExists(input))) {
+    if (!createDir) throw new Error(`Pasta não encontrada: ${input.dir}`)
+    if (input.env === 'windows') {
+      fs.mkdirSync(input.dir, { recursive: true })
+    } else if (!(await wslBash(input.distro!, 'mkdir -p -- "$1"', input.dir)).ok) {
+      throw new Error(`Não consegui criar a pasta ${input.dir} no ${input.distro}.`)
+    }
   }
+  if (input.env === 'windows') input = { ...input, dir: realDir(input.dir) }
   const s: CodeSession = {
     ...input,
     title: input.title.trim() || path.basename(input.dir.replace(/[\\/]+$/, '')) || 'Projeto',
@@ -196,8 +230,13 @@ export async function sendCode(id: string, prompt: string, origin: 'app' | 'voz'
   if (s.env === 'wsl') {
     if (!s.distro) return { text: '', error: 'distro do WSL não definida' }
     cmd = 'wsl.exe'
-    // bash -lc carrega o PATH do usuário (o instalador do Claude usa ~/.local/bin)
-    args = ['-d', s.distro, '--cd', s.dir, '--', 'bash', '-lc', 'exec claude "$@"', 'claude', ...claudeArgs(s)]
+    // --exec: com "--" o wsl.exe junta tudo numa linha para um shell e o "$@" chega vazio (o claude rodava sem flags).
+    // bash -lc carrega o PATH do usuário (o instalador do Claude usa ~/.local/bin).
+    // O cd é feito aqui porque o --cd, com pasta inexistente, só avisa e roda em "/".
+    args = [
+      '-d', s.distro, '--exec', 'bash', '-lc', `cd -- "$1" 2>/dev/null || exit ${DIR_MISSING_EXIT}; shift; exec claude "$@"`,
+      'jasmim', toWslPath(s.dir), ...claudeArgs(s)
+    ]
   } else {
     const exe = await findClaude()
     if (!exe) return { text: '', error: 'Claude Code não encontrado no Windows.' }
@@ -217,6 +256,7 @@ export async function sendCode(id: string, prompt: string, origin: 'app' | 'voz'
     let finalText = ''
     let error: string | undefined
     let stderr = ''
+    let gotResult = false
 
     readline.createInterface({ input: p.stdout! }).on('line', (line) => {
       let ev: Record<string, any> // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -234,6 +274,7 @@ export async function sendCode(id: string, prompt: string, origin: 'app' | 'voz'
           if (c.type === 'tool_use') push(s, { role: 'tool', text: describeTool(s, c.name, c.input ?? {}) })
         }
       } else if (ev.type === 'result') {
+        gotResult = true
         if (ev.session_id) s.claudeSessionId = ev.session_id
         finalText = String(ev.result ?? '')
         if (ev.is_error) error = finalText || 'O Claude terminou com erro.'
@@ -251,11 +292,17 @@ export async function sendCode(id: string, prompt: string, origin: 'app' | 'voz'
     p.on('close', (code) => {
       procs.delete(id)
       s.running = false
-      if (code !== 0 && !finalText && !error) {
-        const st = stderr.trim()
-        error = /command not found|claude: not found/i.test(st)
-          ? 'O Claude não está instalado nesse WSL. Use o botão “Instalar no WSL”.'
-          : st.slice(-400) || (code === null ? 'Interrompido.' : `O Claude saiu com código ${code}.`)
+      // Sem o evento "result" o pedido não terminou de verdade, mesmo com código 0:
+      // vira erro no chat, senão a Jasmim anunciaria "feito" com uma resposta vazia.
+      if (!gotResult) {
+        const st = stderr.replace(/\0/g, '').trim()
+        error ??=
+          code === DIR_MISSING_EXIT && s.env === 'wsl'
+            ? `Pasta não encontrada no ${s.distro}: ${s.dir}`
+            : /command not found|claude: not found/i.test(st)
+              ? 'O Claude não está instalado nesse WSL. Use o botão “Instalar no WSL”.'
+              : st.slice(-400) ||
+                (code === null ? 'Interrompido.' : code === 0 ? 'O Claude terminou sem devolver resposta.' : `O Claude saiu com código ${code}.`)
         push(s, { role: 'error', text: error })
       }
       changed(id)

@@ -8,7 +8,7 @@ import type { AppState, CodeSession, MediaAction, MemoryCategory, NewCodeSession
 import { ask, brainChain, summarizeForSpeech, testBrain, transcribe, voiceReady } from './assistant'
 import { claudeAvailableSync, findClaude } from './claude'
 import {
-  codeEnvs, createCode, deleteCode, installClaudeInWsl, listCode, loadCode, openCodeTerminal, sendCode, stopAllCode,
+  codeDirExists, codeEnvs, createCode, deleteCode, installClaudeInWsl, listCode, loadCode, openCodeTerminal, sendCode, stopAllCode,
   stopCode, updateCode
 } from './code'
 import { companionInfo, notifyCompanion, refreshCompanionInfo, startCompanion, stopCompanion } from './companion'
@@ -271,7 +271,8 @@ function registerIpc(): void {
   // código
   ipcMain.handle('code:list', () => listCode())
   ipcMain.handle('code:envs', (_e, refresh?: boolean) => codeEnvs(!!refresh))
-  ipcMain.handle('code:create', (_e, s: NewCodeSession) => createCode(s))
+  ipcMain.handle('code:dir-exists', (_e, s: NewCodeSession) => codeDirExists(s))
+  ipcMain.handle('code:create', (_e, s: NewCodeSession, createDir?: boolean) => createCode(s, !!createDir))
   ipcMain.handle('code:update', (_e, id: string, patch: Partial<Pick<CodeSession, 'title' | 'model' | 'permission'>>) =>
     updateCode(id, patch)
   )

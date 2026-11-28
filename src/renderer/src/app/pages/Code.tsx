@@ -99,6 +99,8 @@ function NewSession(p: {
 }): JSX.Element {
   const [form, setForm] = useState<NewCodeSession>({ title: '', env: 'wsl', distro: '', dir: '', model: 'sonnet', permission: 'bypassPermissions' })
   const [error, setError] = useState('')
+  const [missingDir, setMissingDir] = useState(false)
+  const [busy, setBusy] = useState(false)
   const envs = p.envs
 
   // Escolhe o ambiente padrão quando a detecção termina: WSL (tudo liberado) se existir, senão Windows.
@@ -111,7 +113,10 @@ function NewSession(p: {
     })
   }, [envs])
 
-  const set = (patch: Partial<NewCodeSession>): void => setForm((f) => ({ ...f, ...patch }))
+  const set = (patch: Partial<NewCodeSession>): void => {
+    setForm((f) => ({ ...f, ...patch }))
+    setMissingDir(false)
+  }
   const distro = envs?.distros.find((d) => d.name === form.distro)
   const envMissing = form.env === 'windows' ? envs && !envs.windowsClaude : distro && !distro.claude
 
@@ -124,14 +129,21 @@ function NewSession(p: {
     else set({ dir })
   }
 
-  async function create(): Promise<void> {
+  async function create(createDir = false): Promise<void> {
     setError('')
+    setMissingDir(false)
     if (!form.dir.trim()) return setError('Escolha a pasta do projeto.')
     if (form.env === 'wsl' && !form.distro) return setError('Escolha a distro do WSL.')
+    const input = { ...form, dir: form.dir.trim() }
+    setBusy(true)
     try {
-      p.onCreated(await window.jasmim.codeCreate({ ...form, dir: form.dir.trim() }))
+      // Pasta que ainda não existe: pergunta antes de criar, em vez de rodar o Claude no lugar errado.
+      if (!createDir && !(await window.jasmim.codeDirExists(input))) return setMissingDir(true)
+      p.onCreated(await window.jasmim.codeCreate(input, createDir))
     } catch (e) {
-      setError((e as Error).message)
+      setError((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -247,9 +259,26 @@ function NewSession(p: {
       </div>
 
       {error && <p className="error">{error}</p>}
+      {missingDir && (
+        <div className="status status-warn">
+          !
+          <div>
+            <strong>A pasta {form.dir.trim()} ainda não existe</strong>
+            <span>Quer que eu crie {form.env === 'wsl' ? `no ${form.distro}` : 'no Windows'} e abra a conversa nela?</span>
+          </div>
+          <div className="row" style={{ marginLeft: 'auto' }}>
+            <button className="btn btn-primary" disabled={busy} onClick={() => create(true)}>
+              Criar pasta
+            </button>
+            <button className="btn btn-ghost" onClick={() => setMissingDir(false)}>
+              Não
+            </button>
+          </div>
+        </div>
+      )}
       <div className="row">
-        <button className="btn btn-primary" onClick={create}>
-          Criar conversa
+        <button className="btn btn-primary" disabled={busy || missingDir} onClick={() => create()}>
+          {busy ? 'Verificando…' : 'Criar conversa'}
         </button>
         {p.onCancel && (
           <button className="btn btn-ghost" onClick={p.onCancel}>
