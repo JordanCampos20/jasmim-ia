@@ -1,6 +1,7 @@
 import { FolderOpen, Plus, RefreshCw, Send, Square, SquareTerminal, Trash2, Wrench } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CodeEnvInfo, CodeMsg, CodePermission, CodeSession, NewCodeSession } from '../../../../shared/types'
+import { ConfirmDialog } from '../../components/ConfirmDialog'
 import type { PageProps } from '../App'
 
 const MODELS = [
@@ -82,7 +83,16 @@ export function Code(_props: PageProps): JSX.Element {
             onCancel={list.length ? () => setCreating(false) : undefined}
           />
         ) : (
-          <SessionView key={current.id} s={current} onDeleted={() => setSelected(null)} />
+          <SessionView
+            key={current.id}
+            s={current}
+            onDeleted={() => {
+              // tira da lista na hora; se não, a seleção automática escolhia de novo a conversa apagada
+              setList((l) => l.filter((x) => x.id !== current.id))
+              setSelected(null)
+              refresh()
+            }}
+          />
         )}
       </section>
     </div>
@@ -131,7 +141,6 @@ function NewSession(p: {
 
   async function create(createDir = false): Promise<void> {
     setError('')
-    setMissingDir(false)
     if (!form.dir.trim()) return setError('Escolha a pasta do projeto.')
     if (form.env === 'wsl' && !form.distro) return setError('Escolha a distro do WSL.')
     const input = { ...form, dir: form.dir.trim() }
@@ -141,6 +150,7 @@ function NewSession(p: {
       if (!createDir && !(await window.jasmim.codeDirExists(input))) return setMissingDir(true)
       p.onCreated(await window.jasmim.codeCreate(input, createDir))
     } catch (e) {
+      setMissingDir(false) // fecha o popup para o erro aparecer no formulário
       setError((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
     } finally {
       setBusy(false)
@@ -260,21 +270,21 @@ function NewSession(p: {
 
       {error && <p className="error">{error}</p>}
       {missingDir && (
-        <div className="status status-warn">
-          !
-          <div>
-            <strong>A pasta {form.dir.trim()} ainda não existe</strong>
-            <span>Quer que eu crie {form.env === 'wsl' ? `no ${form.distro}` : 'no Windows'} e abra a conversa nela?</span>
-          </div>
-          <div className="row" style={{ marginLeft: 'auto' }}>
-            <button className="btn btn-primary" disabled={busy} onClick={() => create(true)}>
-              Criar pasta
-            </button>
-            <button className="btn btn-ghost" onClick={() => setMissingDir(false)}>
-              Não
-            </button>
-          </div>
-        </div>
+        <ConfirmDialog
+          title="Criar a pasta do projeto?"
+          icon="folder"
+          confirmLabel="Criar pasta"
+          cancelLabel="Agora não"
+          busy={busy}
+          onConfirm={() => create(true)}
+          onCancel={() => setMissingDir(false)}
+        >
+          <p>
+            A pasta <code className="code-inline">{form.dir.trim()}</code> ainda não existe{' '}
+            {form.env === 'wsl' ? `no ${form.distro}` : 'no Windows'}.
+          </p>
+          <p>Quer que eu crie e já abra a conversa nela?</p>
+        </ConfirmDialog>
       )}
       <div className="row">
         <button className="btn btn-primary" disabled={busy || missingDir} onClick={() => create()}>
@@ -344,6 +354,8 @@ function Msg({ m }: { m: CodeMsg }): JSX.Element {
 function SessionView({ s, onDeleted }: { s: CodeSession; onDeleted(): void }): JSX.Element {
   const [text, setText] = useState('')
   const [error, setError] = useState('')
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const listRef = useRef<HTMLDivElement>(null)
   const lastTool = useMemo(() => (s.running ? [...s.messages].reverse().find((m) => m.role === 'tool')?.text : undefined), [s])
 
@@ -412,15 +424,32 @@ function SessionView({ s, onDeleted }: { s: CodeSession; onDeleted(): void }): J
         <button
           className="btn btn-ghost btn-icon"
           title="Apagar conversa (não apaga arquivos)"
-          onClick={async () => {
-            if (!confirm(`Apagar a conversa “${s.title}”? Os arquivos do projeto não são tocados.`)) return
-            await window.jasmim.codeDelete(s.id)
-            onDeleted()
-          }}
+          onClick={() => setConfirmDelete(true)}
         >
           <Trash2 size={15} />
         </button>
       </header>
+
+      {confirmDelete && (
+        <ConfirmDialog
+          title="Apagar esta conversa?"
+          tone="danger"
+          confirmLabel="Apagar conversa"
+          busy={deleting}
+          onConfirm={async () => {
+            setDeleting(true)
+            await window.jasmim.codeDelete(s.id)
+            onDeleted()
+          }}
+          onCancel={() => setConfirmDelete(false)}
+        >
+          <p>
+            A conversa <strong>{s.title}</strong> e o histórico dela somem do app
+            {s.running ? ', e o que o Claude está fazendo agora é interrompido' : ''}.
+          </p>
+          <p>Os arquivos do projeto não são tocados.</p>
+        </ConfirmDialog>
+      )}
 
       <div className="code-msgs" ref={listRef}>
         {s.messages.length === 0 && (

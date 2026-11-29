@@ -155,6 +155,7 @@ export function deleteCode(id: string): void {
   stopCode(id)
   sessions = sessions.filter((s) => s.id !== id)
   save()
+  notify(id) // as telas abertas recarregam a lista
 }
 
 // ---------- ambientes ----------
