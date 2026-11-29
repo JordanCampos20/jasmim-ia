@@ -2,6 +2,7 @@ import type { AskResult, Card, ChatMsg, ProviderId, Settings, TestResult } from 
 import { getHistory, getKey, getMemories, getSettings, hasKey, newId, pushHistory } from './store'
 import { claudeAvailableSync, runClaude } from './claude'
 import { askClaude } from './claude-brain'
+import { listCode } from './code'
 import { TOOL_DEFS, runTool } from './tools'
 
 export const PROVIDERS: Record<ProviderId, { label: string; base: (s: Settings) => string }> = {
@@ -77,8 +78,21 @@ function systemPrompt(): string {
     'Use as ferramentas sempre que ajudarem. Quando o usuário contar algo pessoal duradouro (nomes, preferências, rotina, saúde, trabalho), salve com a ferramenta "lembrar" sem pedir permissão.',
     'Depois de usar uma ferramenta, confirme em poucas palavras o que fez. Para clima, comente só o essencial (o card visual mostra o resto).',
     `Agora: ${now}. Cidade padrão: ${s.city}.`,
+    codeProjects(),
     mem ? `O que você sabe sobre o usuário:\n${mem}` : 'Você ainda não sabe nada sobre o usuário.'
   ].join('\n\n')
+}
+
+/** Projetos de código conhecidos: a assistente sabe do que o usuário fala ("o index.html da tela de login"). */
+function codeProjects(): string {
+  const list = listCode().slice(0, 8)
+  if (!list.length) return 'O usuário ainda não tem projetos de código (conversas na tela Código).'
+  const lines = list.map((c) => `- "${c.title}" (${c.env === 'wsl' ? `WSL ${c.distro}` : 'Windows'}, pasta ${c.dir})`)
+  return [
+    'Projetos de código do usuário (o mais recente primeiro):',
+    ...lines,
+    'Para abrir um arquivo ou a pasta de um projeto (ex.: "abre o index.html da tela de login"), use abrir_arquivo_projeto com o nome do arquivo e do projeto; nunca invente nem peça o caminho completo.'
+  ].join('\n')
 }
 
 /** Alguns modelos às vezes repetem a resposta inteira ("Feito.Feito."). */

@@ -137,6 +137,14 @@ export interface CodeEnvInfo {
 
 export type NewCodeSession = Pick<CodeSession, 'title' | 'env' | 'distro' | 'dir' | 'model' | 'permission'>
 
+/** Resultado de levar o Claude do Windows (memória, skills, plugins) para o WSL. */
+export interface ClaudeSyncReport {
+  ok: boolean
+  /** uma linha por item: "OK ..." ou "ERRO ..." */
+  lines: string[]
+  error?: string
+}
+
 export interface CompanionInfo {
   url: string
   qr: string
@@ -216,6 +224,10 @@ export interface JasmimApi {
   codeStop(id: string): void
   codeOpenTerminal(id: string): Promise<{ error?: string }>
   codeInstallWsl(distro: string): void
+  /** Abre a pasta do projeto no Explorer (no WSL, pelo \\wsl.localhost). */
+  codeOpenFolder(id: string): Promise<{ error?: string }>
+  /** Copia CLAUDE.md, skills, memórias e plugins do Claude do Windows para o Claude dentro do WSL. */
+  claudeSyncWsl(distro: string): Promise<ClaudeSyncReport>
   pickFolder(): Promise<string | null>
   onCodeUpdate(cb: (id: string) => void): () => void
   listen(): void

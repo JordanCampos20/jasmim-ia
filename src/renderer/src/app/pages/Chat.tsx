@@ -9,7 +9,7 @@ export function Chat({ state }: PageProps): JSX.Element {
   const [error, setError] = useState('')
   const endRef = useRef<HTMLDivElement>(null)
 
-  useEffect(() => endRef.current?.scrollIntoView({ behavior: 'smooth' }), [state.history.length, sending])
+  useEffect(() => endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end', inline: 'nearest' }), [state.history.length, sending])
 
   async function send(e: React.FormEvent): Promise<void> {
     e.preventDefault()

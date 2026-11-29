@@ -1,9 +1,9 @@
-import { app } from 'electron'
+import { app, shell } from 'electron'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import readline from 'node:readline'
-import type { CodeEnvInfo, CodeMsg, CodeSession, NewCodeSession } from '../shared/types'
+import type { CodeEnvInfo, CodeMsg, CodePermission, CodeSession, NewCodeSession } from '../shared/types'
 import { findClaude } from './claude'
 import { getSettings, newId } from './store'
 
@@ -17,6 +17,7 @@ const MAX_MSGS = 600
 const MODEL_RE = /^[a-z0-9.\-[\]]+$/i
 const SID_RE = /^[0-9a-f-]{36}$/i
 const DIR_MISSING_EXIT = 86
+const PERMISSIONS: CodePermission[] = ['plan', 'acceptEdits', 'bypassPermissions']
 
 let sessions: CodeSession[] = []
 const procs = new Map<string, ChildProcess>()
@@ -40,8 +41,13 @@ let saveTimer: NodeJS.Timeout | undefined
 function save(): void {
   clearTimeout(saveTimer)
   saveTimer = setTimeout(() => {
-    fs.writeFileSync(file() + '.tmp', JSON.stringify(sessions))
-    fs.renameSync(file() + '.tmp', file())
+    try {
+      fs.writeFileSync(file() + '.tmp', JSON.stringify(sessions))
+      fs.renameSync(file() + '.tmp', file())
+    } catch (e) {
+      // antivírus/OneDrive segurando o arquivo: salva na próxima mudança em vez de derrubar o app
+      console.error('[código] não salvou as conversas:', (e as Error).message)
+    }
   }, 300)
 }
 
@@ -81,14 +87,14 @@ function realDir(dir: string): string {
 }
 
 /** No WSL: D:\GitHub\app -> /mnt/d/GitHub/app. Caminhos Linux ficam iguais. */
-function toWslPath(dir: string): string {
+export function toWslPath(dir: string): string {
   const m = dir.match(/^([a-z]):[\\/]*(.*)$/i)
   if (!m) return dir
   return `/mnt/${m[1].toLowerCase()}/${m[2].replace(/\\/g, '/')}`.replace(/\/+$/, '')
 }
 
 /** Roda um script curto no bash da distro. --exec passa os argumentos sem um shell no meio. */
-const wslBash = (distro: string, script: string, ...args: string[]): Promise<{ ok: boolean; out: string }> =>
+export const wslBash = (distro: string, script: string, ...args: string[]): Promise<{ ok: boolean; out: string }> =>
   run('wsl.exe', ['-d', distro, '--exec', 'bash', '-c', script, 'jasmim', ...args])
 
 function normalizeDir(input: Pick<NewCodeSession, 'env' | 'distro' | 'dir'>): string {
@@ -109,6 +115,7 @@ export async function codeDirExists(input: Pick<NewCodeSession, 'env' | 'distro'
 
 export async function createCode(input: NewCodeSession, createDir = false): Promise<CodeSession> {
   if (!MODEL_RE.test(input.model)) throw new Error('modelo inválido')
+  if (!PERMISSIONS.includes(input.permission)) throw new Error('permissão inválida')
   input = { ...input, dir: normalizeDir(input) }
   if (!(await codeDirExists(input))) {
     if (!createDir) throw new Error(`Pasta não encontrada: ${input.dir}`)
@@ -137,6 +144,8 @@ export function updateCode(id: string, patch: Partial<Pick<CodeSession, 'title' 
   const s = get(id)
   if (!s) return
   if (patch.model && !MODEL_RE.test(patch.model)) throw new Error('modelo inválido')
+  // o modo entra na linha de comando do bash no terminal do WSL: só valores conhecidos
+  if (patch.permission && !PERMISSIONS.includes(patch.permission)) throw new Error('permissão inválida')
   if (patch.model && patch.model !== s.model) push(s, { role: 'result', text: `Modelo trocado para ${patch.model}` })
   Object.assign(s, patch)
   changed(id)
@@ -150,7 +159,7 @@ export function deleteCode(id: string): void {
 
 // ---------- ambientes ----------
 
-function run(cmd: string, args: string[], timeout = 20_000): Promise<{ ok: boolean; out: string }> {
+export function run(cmd: string, args: string[], timeout = 20_000): Promise<{ ok: boolean; out: string }> {
   return new Promise((res) =>
     execFile(cmd, args, { timeout, windowsHide: true, encoding: 'buffer' }, (err, stdout) => {
       // wsl.exe -l escreve em UTF-16; o resto em UTF-8
@@ -163,7 +172,8 @@ function run(cmd: string, args: string[], timeout = 20_000): Promise<{ ok: boole
 
 export async function codeEnvs(refresh = false): Promise<CodeEnvInfo> {
   if (envCache && !refresh) return envCache
-  const info: CodeEnvInfo = { windowsClaude: !!(await findClaude()), distros: [], terminal: false }
+  // refresh também procura o Claude do Windows de novo (pode ter sido instalado com o app aberto)
+  const info: CodeEnvInfo = { windowsClaude: !!(await findClaude(refresh)), distros: [], terminal: false }
   if (process.platform === 'win32') {
     info.terminal = (await run('where', ['wt.exe'])).ok
     const l = await run('wsl.exe', ['-l', '-q'])
@@ -365,4 +375,102 @@ export function findCodeSession(query?: string): CodeSession | undefined {
   const n = (x: string): string => x.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
   const q = n(query)
   return list.find((s) => n(s.title).includes(q) || n(path.basename(s.dir)).includes(q))
+}
+
+// ---------- abrir arquivos do projeto ----------
+
+/** Extensões que o Windows abre num visualizador (navegador, editor, imagem). O resto só aparece no Explorer. */
+const VIEWABLE = new Set([
+  'html', 'htm', 'md', 'txt', 'json', 'csv', 'log', 'xml', 'yml', 'yaml', 'css', 'pdf',
+  'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico', 'mp4', 'webm', 'mp3', 'wav'
+])
+const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'out', 'build', 'bin', 'obj', '.next', '.venv'])
+
+const isInside = (base: string, p: string): boolean => {
+  const r = path.relative(base, p)
+  return r === '' || (!r.startsWith('..') && !path.isAbsolute(r))
+}
+
+/** Procura um arquivo pelo nome dentro do projeto (por nível, pulando pastas pesadas). */
+function findByName(base: string, name: string): string | null {
+  const want = name.toLowerCase()
+  let level = [base]
+  let seen = 0
+  for (let depth = 0; depth < 6 && level.length; depth++) {
+    const next: string[] = []
+    for (const dir of level) {
+      let entries: fs.Dirent[]
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true })
+      } catch {
+        continue
+      }
+      for (const e of entries) {
+        if (e.name.toLowerCase() === want) return path.join(dir, e.name)
+        if (e.isDirectory() && !SKIP_DIRS.has(e.name) && ++seen < 4000) next.push(path.join(dir, e.name))
+      }
+    }
+    level = next
+  }
+  return null
+}
+
+// No WSL: acha o arquivo (caminho relativo, absoluto dentro do projeto ou só o nome) e devolve
+// "file"/"dir" + o caminho que o Windows enxerga (\\wsl.localhost\Ubuntu\home\...).
+const WSL_LOCATE = [
+  'cd -- "$1" 2>/dev/null || exit 3',
+  'f="$2"; [ -z "$f" ] && f=.',
+  'case "$f" in /*) ;; *) f="./$f" ;; esac',
+  'if [ ! -e "$f" ]; then',
+  '  f=$(find . -maxdepth 6 \\( -name node_modules -o -name .git -o -name dist -o -name out -o -name build \\) -prune -o -iname "$(basename -- "$2")" -print -quit 2>/dev/null)',
+  'fi',
+  '[ -n "$f" ] && [ -e "$f" ] || exit 4',
+  'p=$(realpath -- "$f"); root=$(realpath .)',
+  'case "$p/" in "$root"/*) ;; *) exit 5 ;; esac',
+  '[ -d "$p" ] && echo dir || echo file',
+  'wslpath -w "$p"'
+].join('\n')
+
+async function locate(s: CodeSession, file: string): Promise<{ path: string; dir: boolean } | null> {
+  const wanted = file.trim().replace(/^["']|["']$/g, '')
+  if (s.env === 'wsl') {
+    if (!s.distro) return null
+    const r = await wslBash(s.distro, WSL_LOCATE, toWslPath(s.dir), wanted)
+    const [kind, win] = r.out.trim().split(/\r?\n/)
+    return r.ok && win ? { path: win.trim(), dir: kind === 'dir' } : null
+  }
+  const base = realDir(s.dir)
+  if (!fs.existsSync(base)) return null
+  let p: string | null = path.resolve(base, wanted || '.')
+  if (!isInside(base, p) || !fs.existsSync(p)) p = wanted ? findByName(base, path.basename(wanted)) : null
+  if (!p) return null
+  return { path: p, dir: fs.statSync(p).isDirectory() }
+}
+
+/**
+ * Abre um arquivo (ou a pasta) de um projeto de código: HTML no navegador, imagem no visualizador etc.
+ * Scripts e executáveis nunca rodam: só aparecem selecionados no Explorer.
+ */
+export async function openProjectFile(
+  s: CodeSession,
+  file = ''
+): Promise<{ ok: boolean; path?: string; how?: 'aberto' | 'mostrado no Explorer'; error?: string }> {
+  const hit = await locate(s, file)
+  if (!hit) {
+    return { ok: false, error: file ? `não achei "${file}" na pasta do projeto ${s.title} (${s.dir})` : `pasta não encontrada: ${s.dir}` }
+  }
+  const ext = path.extname(hit.path).slice(1).toLowerCase()
+  if (hit.dir || VIEWABLE.has(ext)) {
+    const err = await shell.openPath(hit.path)
+    return err ? { ok: false, path: hit.path, error: err } : { ok: true, path: hit.path, how: 'aberto' }
+  }
+  shell.showItemInFolder(hit.path)
+  return { ok: true, path: hit.path, how: 'mostrado no Explorer' }
+}
+
+export async function openCodeFolder(id: string): Promise<{ error?: string }> {
+  const s = get(id)
+  if (!s) return { error: 'conversa não encontrada' }
+  const r = await openProjectFile(s)
+  return r.ok ? {} : { error: r.error }
 }

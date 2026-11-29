@@ -1,7 +1,7 @@
 import { shell } from 'electron'
 import { execFile, spawn } from 'node:child_process'
 import type { Card, MemoryCategory, WeatherCard } from '../shared/types'
-import { findCodeSession, listCode, sendCode } from './code'
+import { findCodeSession, listCode, openProjectFile, sendCode } from './code'
 import { getMedia, mediaControl } from './media'
 import { addMemory, addReminder, getSettings } from './store'
 
@@ -25,6 +25,10 @@ export const TOOL_DEFS = [
     projeto: { type: 'string', description: 'Nome do projeto/conversa de código, se o usuário citou. Omita para usar a mais recente.' }
   }, ['pedido']),
   fn('status_programacao', 'Diz o que o Claude está fazendo nas conversas de código e o resultado da última tarefa.', {}),
+  fn('abrir_arquivo_projeto', 'Abre um arquivo de um projeto de código do usuário (ex.: o index.html no navegador) ou a pasta do projeto no Explorer. O app acha o caminho sozinho: passe só o nome ou o caminho relativo que o Claude citou. Nunca invente caminhos completos.', {
+    arquivo: { type: 'string', description: 'Nome ou caminho relativo do arquivo, ex.: "index.html" ou "src/app.css". Omita para abrir a pasta do projeto.' },
+    projeto: { type: 'string', description: 'Nome do projeto/conversa de código. Omita para usar a mais recente.' }
+  }),
   fn('previsao_tempo', 'Busca o clima atual e a previsão das próximas horas.', {
     cidade: { type: 'string', description: 'Cidade. Se omitida, usa a cidade padrão do usuário.' }
   }),
@@ -97,12 +101,22 @@ export async function runTool(name: string, args: Record<string, unknown>): Prom
             const last = [...s.messages].reverse()
             return {
               conversa: s.title,
+              ambiente: s.env === 'wsl' ? `WSL ${s.distro}` : 'Windows',
+              pasta: s.dir,
               trabalhando: s.running,
               ultimo_passo: s.running ? last.find((m) => m.role === 'tool')?.text : undefined,
               ultima_resposta: last.find((m) => m.role === 'assistant')?.text.slice(0, 300)
             }
           })
         }
+      }
+      case 'abrir_arquivo_projeto': {
+        const s = findCodeSession(args.projeto ? String(args.projeto) : undefined)
+        if (!s) {
+          return { data: { ok: false, erro: args.projeto ? `não achei o projeto "${args.projeto}"` : 'não há projetos de código; crie uma conversa na tela Código' } }
+        }
+        const r = await openProjectFile(s, String(args.arquivo ?? ''))
+        return { data: r.ok ? { ok: true, projeto: s.title, arquivo: r.path, como: r.how } : { ok: false, projeto: s.title, erro: r.error } }
       }
       case 'o_que_esta_tocando': {
         const m = getMedia()
@@ -129,7 +143,8 @@ export async function runTool(name: string, args: Record<string, unknown>): Prom
         return { data: card, card }
       }
       case 'abrir': {
-        const alvo = norm(String(args.alvo ?? ''))
+        const raw = String(args.alvo ?? '').trim()
+        const alvo = norm(raw)
         const app = APPS[alvo]
         if (app?.url) {
           await shell.openExternal(app.url)
@@ -143,7 +158,11 @@ export async function runTool(name: string, args: Record<string, unknown>): Prom
           }
           return { data: { ok: true } }
         }
-        const site = alvo.includes('.') ? (alvo.startsWith('http') ? alvo : `https://${alvo}`) : null
+        // Só endereços de site de verdade (dominio.tld/...). Caminhos de arquivo viravam "https://file/..." no navegador.
+        if (/^[a-z]:[\\/]|^file:|^[\\/]/i.test(raw)) {
+          return { data: { ok: false, erro: 'isso é um arquivo; use abrir_arquivo_projeto com o nome do arquivo' } }
+        }
+        const site = /^https?:\/\//i.test(raw) ? raw : /^[\w-]+(\.[\w-]+)+(:\d+)?([/?#]\S*)?$/.test(raw) ? `https://${raw}` : null
         if (site) {
           const u = new URL(site)
           if (u.protocol === 'https:' || u.protocol === 'http:') {

@@ -1,6 +1,6 @@
 /// <reference types="electron-vite/node" />
 import {
-  app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, screen, session, Tray
+  app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, screen, session, shell, Tray
 } from 'electron'
 import path from 'node:path'
 import icon from '../../resources/icon.png?asset'
@@ -8,9 +8,10 @@ import type { AppState, CodeSession, MediaAction, MemoryCategory, NewCodeSession
 import { ask, brainChain, summarizeForSpeech, testBrain, transcribe, voiceReady } from './assistant'
 import { claudeAvailableSync, findClaude } from './claude'
 import {
-  codeDirExists, codeEnvs, createCode, deleteCode, installClaudeInWsl, listCode, loadCode, openCodeTerminal, sendCode, stopAllCode,
-  stopCode, updateCode
+  codeDirExists, codeEnvs, createCode, deleteCode, installClaudeInWsl, listCode, loadCode, openCodeFolder, openCodeTerminal, sendCode,
+  stopAllCode, stopCode, updateCode
 } from './code'
+import { syncClaudeToWsl } from './claude-sync'
 import { companionInfo, notifyCompanion, refreshCompanionInfo, startCompanion, stopCompanion } from './companion'
 import { getMedia, mediaControl, onMediaChange, startMedia, stopMedia } from './media'
 import { unpacked } from './paths'
@@ -283,6 +284,8 @@ function registerIpc(): void {
   ipcMain.on('code:stop', (_e, id: string) => stopCode(id))
   ipcMain.handle('code:terminal', (_e, id: string) => openCodeTerminal(id))
   ipcMain.on('code:install-wsl', (_e, distro: string) => installClaudeInWsl(distro))
+  ipcMain.handle('code:open-folder', (_e, id: string) => openCodeFolder(id))
+  ipcMain.handle('claude:sync-wsl', (_e, distro: string) => syncClaudeToWsl(distro))
   ipcMain.handle('dialog:folder', async () => {
     const r = await dialog.showOpenDialog(win ?? undefined!, { properties: ['openDirectory'], title: 'Pasta do projeto' })
     return r.canceled ? null : r.filePaths[0]
@@ -344,6 +347,19 @@ if (!app.requestSingleInstanceLock()) {
     store.loadStore()
     session.defaultSession.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'media'))
     session.defaultSession.setPermissionCheckHandler((_wc, perm) => perm === 'media')
+    // As janelas só mostram o próprio app: link clicado abre no navegador, nunca dentro do Electron.
+    app.on('web-contents-created', (_e, wc) => {
+      wc.setWindowOpenHandler(({ url }) => {
+        if (/^https?:\/\//i.test(url)) shell.openExternal(url)
+        return { action: 'deny' }
+      })
+      wc.on('will-navigate', (ev, url) => {
+        const dev = process.env['ELECTRON_RENDERER_URL']
+        if (url.startsWith('file:') || (dev && url.startsWith(dev))) return
+        ev.preventDefault()
+        if (/^https?:\/\//i.test(url)) shell.openExternal(url)
+      })
+    })
     initWake()
     loadCode(
       (id) => {
@@ -351,9 +367,11 @@ if (!app.requestSingleInstanceLock()) {
       },
       async (s, result, origin) => {
         // Pedido feito por voz: anuncia o resumo na barra. Sempre: notifica se o app não está em foco.
+        const notifyDesktop = !win?.isFocused()
+        if (origin !== 'voz' && !notifyDesktop) return // ninguém vai ler: não gasta uma chamada do cérebro
         const msg = result.error ? `${s.title}: deu erro. ${result.error.slice(0, 160)}` : await summarizeForSpeech(result.text, s.title)
         if (origin === 'voz') bar?.webContents.send('bar:announce', msg)
-        if (!win?.isFocused()) {
+        if (notifyDesktop) {
           const n = new Notification({ title: `Claude · ${s.title}`, body: msg.slice(0, 240), icon: unpacked(icon) })
           n.on('click', () => showMain('codigo'))
           n.show()

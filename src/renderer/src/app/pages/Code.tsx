@@ -292,8 +292,17 @@ function NewSession(p: {
 
 // ---------- conversa ----------
 
+/** **negrito** e `código` dentro do texto; o resto fica como veio. */
+function inline(text: string): (string | JSX.Element)[] {
+  return text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/).map((t, i) => {
+    if (t.startsWith('**') && t.endsWith('**') && t.length > 4) return <strong key={i}>{t.slice(2, -2)}</strong>
+    if (t.startsWith('`') && t.endsWith('`') && t.length > 2) return <code key={i} className="code-inline">{t.slice(1, -1)}</code>
+    return t
+  })
+}
+
 function renderText(text: string): JSX.Element[] {
-  // blocos ``` viram <pre>; o resto, parágrafos
+  // blocos ``` viram <pre>; o resto, texto com negrito e código inline
   return text.split(/```/).map((part, i) =>
     i % 2 ? (
       <pre key={i} className="code-block">
@@ -301,7 +310,7 @@ function renderText(text: string): JSX.Element[] {
       </pre>
     ) : (
       <span key={i} className="code-text">
-        {part}
+        {inline(part.replace(/^#{1,6} /gm, ''))}
       </span>
     )
   )
@@ -335,10 +344,14 @@ function Msg({ m }: { m: CodeMsg }): JSX.Element {
 function SessionView({ s, onDeleted }: { s: CodeSession; onDeleted(): void }): JSX.Element {
   const [text, setText] = useState('')
   const [error, setError] = useState('')
-  const endRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const lastTool = useMemo(() => (s.running ? [...s.messages].reverse().find((m) => m.role === 'tool')?.text : undefined), [s])
 
-  useEffect(() => endRef.current?.scrollIntoView({ behavior: 'smooth' }), [s.messages.length])
+  // Rola só a lista de mensagens: scrollIntoView também rolava a janela inteira para o lado e escondia o menu.
+  useEffect(() => {
+    const el = listRef.current
+    el?.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+  }, [s.messages.length, s.running])
 
   async function send(): Promise<void> {
     const t = text.trim()
@@ -378,10 +391,20 @@ function SessionView({ s, onDeleted }: { s: CodeSession; onDeleted(): void }): J
         </select>
         <button
           className="btn"
+          title="Abrir a pasta do projeto no Explorer"
+          onClick={async () => {
+            const r = await window.jasmim.codeOpenFolder(s.id)
+            setError(r.error ?? '')
+          }}
+        >
+          <FolderOpen size={15} /> Pasta
+        </button>
+        <button
+          className="btn"
           title="Continuar esta conversa no Windows Terminal"
           onClick={async () => {
             const r = await window.jasmim.codeOpenTerminal(s.id)
-            if (r.error) setError(r.error)
+            setError(r.error ?? '')
           }}
         >
           <SquareTerminal size={15} /> Terminal
@@ -399,7 +422,7 @@ function SessionView({ s, onDeleted }: { s: CodeSession; onDeleted(): void }): J
         </button>
       </header>
 
-      <div className="code-msgs">
+      <div className="code-msgs" ref={listRef}>
         {s.messages.length === 0 && (
           <div className="empty muted">
             <p>Peça algo para o Claude neste projeto.</p>
@@ -421,7 +444,6 @@ function SessionView({ s, onDeleted }: { s: CodeSession; onDeleted(): void }): J
             {lastTool ?? 'Claude pensando…'}
           </div>
         )}
-        <div ref={endRef} />
       </div>
 
       {error && <p className="error small">{error}</p>}

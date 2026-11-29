@@ -23,7 +23,9 @@ function candidates(): string[] {
   return dirs.filter(Boolean).map((d) => path.join(d, exe))
 }
 
-export async function findClaude(): Promise<string | null> {
+/** refresh: procura de novo (o "não encontrado" fica em cache até alguém pedir para verificar). */
+export async function findClaude(refresh = false): Promise<string | null> {
+  if (refresh && !bin) bin = undefined
   if (bin !== undefined) return bin
   for (const c of candidates()) {
     if (!fs.existsSync(c)) continue

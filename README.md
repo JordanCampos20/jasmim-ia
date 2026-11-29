@@ -137,6 +137,7 @@ Alguns exemplos do que dá para pedir:
 | "Pesquisa receita de pão de queijo" | Abre a pesquisa no Google |
 | "Pede pro Claude criar os testes do projeto loja" | Repassa o pedido ao Claude Code e avisa quando terminar |
 | "O que o Claude está fazendo?" | Diz o status das conversas de código |
+| "Abre o index.html da tela de login" | Abre o arquivo do projeto no navegador |
 
 ## 🧠 Cérebros suportados
 
@@ -166,6 +167,8 @@ Na tela **Código** você cria conversas de programação ligadas a uma pasta de
 - **Troca de modelo no meio da conversa:** usa `--resume <sessão> --model <novo>`.
 - **Por voz:** peça "pede pro Claude…". Ele trabalha em segundo plano e a Jasmim resume o resultado numa frase falada.
 - **Abrir no terminal:** continua a mesma sessão num terminal de verdade.
+- **Abrir arquivos do projeto:** "abre o index.html da tela de login" acha o arquivo na pasta do projeto (inclusive dentro do WSL) e abre no navegador. Scripts e executáveis nunca rodam: só aparecem no Explorer.
+- **Levar o Claude do Windows para o WSL:** em **Ajustes → Claude no WSL**, copia o `CLAUDE.md`, as skills, os agentes, os comandos e as memórias dos projetos, e instala os mesmos plugins no Claude do WSL.
 
 ## 📱 App no celular
 
@@ -211,7 +214,8 @@ src/
 │   ├── tools.ts          # Ferramentas (música, clima, apps, lembretes…)
 │   ├── claude.ts         # Localiza e executa o Claude Code
 │   ├── claude-brain.ts   # Protocolo JSON {fala, acoes} para o Claude
-│   ├── code.ts           # Conversas do Modo Código (Windows/WSL)
+│   ├── code.ts           # Conversas do Modo Código (Windows/WSL) e abrir arquivos do projeto
+│   ├── claude-sync.ts    # Copia memória, skills e plugins do Claude do Windows para o WSL
 │   ├── media.ts          # "Tocando agora" (GSMTC no Windows, AppleScript no Mac)
 │   ├── tts.ts            # Voz neural
 │   ├── wakeword.ts       # Download e servidor do modelo Vosk

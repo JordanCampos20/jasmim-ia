@@ -1,5 +1,6 @@
 import { Volume2 } from 'lucide-react'
-import type { Settings } from '../../../../shared/types'
+import { useEffect, useState } from 'react'
+import type { ClaudeSyncReport, CodeEnvInfo, Settings } from '../../../../shared/types'
 import type { PageProps } from '../App'
 
 const VOICES = [
@@ -132,6 +133,13 @@ export function SettingsPage({ state }: PageProps): JSX.Element {
         />
       </div>
 
+      {state.platform === 'win32' && (
+        <>
+          <h4 className="section-label">Claude no WSL</h4>
+          <ClaudeSyncPanel />
+        </>
+      )}
+
       <h4 className="section-label">Atualizações</h4>
       <UpdatePanel state={state} save={save} />
 
@@ -215,6 +223,77 @@ function UpdatePanel({ state, save }: { state: PageProps['state']; save: (p: Par
           set={(v) => save({ autoUpdate: v })}
         />
       </div>
+    </div>
+  )
+}
+
+function ClaudeSyncPanel(): JSX.Element {
+  const [envs, setEnvs] = useState<CodeEnvInfo | null>(null)
+  const [distro, setDistro] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [report, setReport] = useState<ClaudeSyncReport | null>(null)
+
+  useEffect(() => {
+    window.jasmim.codeEnvs().then((e) => {
+      setEnvs(e)
+      setDistro((e.distros.find((d) => d.claude) ?? e.distros[0])?.name ?? '')
+    })
+  }, [])
+
+  async function sync(): Promise<void> {
+    setBusy(true)
+    setReport(null)
+    try {
+      setReport(await window.jasmim.claudeSyncWsl(distro))
+    } catch (e) {
+      setReport({ ok: false, lines: [], error: (e as Error).message })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const target = envs?.distros.find((d) => d.name === distro)
+  return (
+    <div className="panel">
+      <div className="wake-panel">
+        <div className="grow">
+          <strong>Levar meu Claude do Windows para o WSL</strong>
+          <p className="muted small">
+            Copia as instruções globais (CLAUDE.md), skills, agentes, comandos e as memórias dos projetos, e instala os mesmos
+            plugins no Claude do WSL. Login, histórico e hooks não são copiados. Pode rodar de novo sempre que mudar algo no
+            Windows.
+          </p>
+          {target && !target.claude && <p className="warn small">O Claude Code ainda não está instalado no {distro} (tela Código → Instalar no WSL).</p>}
+        </div>
+        {envs && envs.distros.length > 1 && (
+          <select value={distro} onChange={(e) => setDistro(e.target.value)} disabled={busy}>
+            {envs.distros.map((d) => (
+              <option key={d.name} value={d.name}>
+                {d.name}
+              </option>
+            ))}
+          </select>
+        )}
+        <button className="btn btn-primary" disabled={busy || !distro} onClick={sync}>
+          {busy ? 'Copiando… (pode levar alguns minutos)' : !envs ? 'Procurando o WSL…' : envs.distros.length ? `Copiar para ${distro}` : 'Nenhum WSL encontrado'}
+        </button>
+      </div>
+      {report && (
+        <>
+          <p className={`small ${report.ok ? 'ok' : 'error'}`} style={{ marginTop: 10 }}>
+            {report.ok ? `Pronto: ${report.lines.length} itens copiados. Abra uma conversa nova no WSL para carregar tudo.` : `Terminou com problemas. ${report.error ?? ''}`}
+          </p>
+          {report.lines.length > 0 && (
+            <ul className="sync-log">
+              {report.lines.map((l, i) => (
+                <li key={i} className={l.startsWith('ERRO') ? 'error' : 'muted'}>
+                  {l}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
     </div>
   )
 }
