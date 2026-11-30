@@ -5,6 +5,7 @@ import path from 'node:path'
 import readline from 'node:readline'
 import type { CodeEnvInfo, CodeMsg, CodePermission, CodeSession, NewCodeSession } from '../shared/types'
 import { findClaude } from './claude'
+import { isDangerous } from './terminal'
 import { getSettings, newId } from './store'
 
 /**
@@ -303,18 +304,47 @@ function claudeArgs(s: CodeSession, origin: 'app' | 'voz'): string[] {
 /** Regra do --allowedTools: "Ferramenta" ou "Ferramenta(padrão)". Vai como argumento, sem shell no meio. */
 const ALLOW_RE = /^[\w-]+(\([^()\r\n'"`;&|$<>\\]{1,200}\))?$/
 
-/** Negação do Claude -> regra para liberar depois ("Bash(npm install:*)", "WebFetch"). */
-function denialRule(d: { tool_name?: string; tool_input?: Record<string, unknown> }): string | null {
-  const tool = String(d.tool_name ?? '')
-  if (!/^[\w-]+$/.test(tool)) return null
-  if (tool !== 'Bash' && tool !== 'PowerShell') return tool
-  const words = String(d.tool_input?.command ?? '').trim().split(/\s+/).filter(Boolean)
-  if (!words.length) return null
-  const two = /^(npm|npx|pnpm|yarn|bun|git|dotnet|cargo|go|pip|pip3|python|python3|docker|make|gh|composer|mvn|gradle)$/.test(words[0])
-  const prefix = (two && words[1] && !words[1].startsWith('-') ? words.slice(0, 2) : words.slice(0, 1)).join(' ')
-  const rule = `${tool}(${prefix.replace(/[()]/g, '')}:*)`
-  return ALLOW_RE.test(rule) ? rule : null
+interface Denial {
+  /** regra para o --allowedTools, ou null se não dá para expressar com segurança */
+  rule: string | null
+  /** o comando (ou a ferramenta) que foi negado, para falar */
+  command: string
+  /** perigoso: nunca é liberado por voz, só à mão nos Ajustes */
+  danger: boolean
 }
+
+/**
+ * Comandos cujo prefixo libera coisa demais ("Bash(rm:*)" liberaria qualquer rm -rf):
+ * para esses, a liberação vale só para o comando exato que foi negado.
+ */
+const EXACT_ONLY = /^(rm|rmdir|del|erase|rd|remove-item|ri|mv|move|cp|copy|chmod|chown|chgrp|kill|pkill|killall|taskkill|stop-process|curl|wget|invoke-webrequest|iwr|ssh|scp|rsync|ftp|nc|ncat|telnet|docker|kubectl|helm|terraform|systemctl|service|crontab|reg|setx)$/i
+/** Subcomandos do git que reescrevem histórico ou remoto: também só o comando exato. */
+const GIT_EXACT = /^git( (push|reset|clean|checkout|restore|rebase|filter-branch|branch|tag|remote|gc|reflog))?$/i
+
+/** Negação do Claude -> regra para liberar depois ("Bash(npm install:*)", "WebFetch"). */
+export function denialRule(d: { tool_name?: string; tool_input?: Record<string, unknown> }): Denial {
+  const tool = String(d.tool_name ?? '')
+  if (!/^[\w-]+$/.test(tool)) return { rule: null, command: tool || '?', danger: true }
+  if (tool !== 'Bash' && tool !== 'PowerShell') return { rule: tool, command: tool, danger: false }
+  const command = String(d.tool_input?.command ?? '').trim()
+  const words = command.split(/\s+/).filter(Boolean)
+  if (!words.length) return { rule: null, command: tool, danger: true }
+  // sudo, rm -rf, curl | sh, git push --force…: só à mão
+  if (isDangerous(command)) return { rule: null, command, danger: true }
+  const two = /^(npm|npx|pnpm|yarn|bun|git|dotnet|cargo|go|pip|pip3|python|python3|make|gh|composer|mvn|gradle)$/.test(words[0])
+  const prefix = (two && words[1] && !words[1].startsWith('-') ? words.slice(0, 2) : words.slice(0, 1)).join(' ')
+  // rm, curl, docker, git push/reset…: só o comando exato. npm install, git commit, dotnet build…: pelo prefixo.
+  if (EXACT_ONLY.test(words[0]) || GIT_EXACT.test(prefix)) {
+    const exact = `${tool}(${command})`
+    return ALLOW_RE.test(exact) ? { rule: exact, command, danger: false } : { rule: null, command, danger: true }
+  }
+  const rule = `${tool}(${prefix.replace(/[()]/g, '')}:*)`
+  return ALLOW_RE.test(rule) ? { rule, command, danger: false } : { rule: null, command, danger: true }
+}
+
+const starting = new Set<string>()
+/** Trabalhando ou subindo o processo. */
+const isBusy = (id: string): boolean => !!get(id)?.running || starting.has(id)
 
 /** Mensagens de limite/login que às vezes chegam como resultado "normal". */
 const ACCOUNT_RE =
@@ -338,36 +368,45 @@ setInterval(() => {
 export async function sendCode(id: string, prompt: string, origin: 'app' | 'voz' = 'app'): Promise<{ text: string; error?: string }> {
   const s = get(id)
   if (!s) return { text: '', error: 'conversa não encontrada' }
-  if (s.running) return { text: '', error: 'O Claude ainda está trabalhando nessa conversa.' }
+  if (isBusy(id)) return { text: '', error: 'O Claude ainda está trabalhando nessa conversa.' }
   const text = prompt.trim()
   if (!text) return { text: '', error: 'mensagem vazia' }
 
   let cmd: string
   let args: string[]
   let cwd: string | undefined
-  if (s.env === 'wsl') {
-    if (!s.distro) return { text: '', error: 'distro do WSL não definida' }
-    cmd = 'wsl.exe'
-    // --exec: com "--" o wsl.exe junta tudo numa linha para um shell e o "$@" chega vazio (o claude rodava sem flags).
-    // bash -lc carrega o PATH do usuário (o instalador do Claude usa ~/.local/bin).
-    // O cd é feito aqui porque o --cd, com pasta inexistente, só avisa e roda em "/".
-    args = [
-      '-d', s.distro, '--exec', 'bash', '-lc', `cd -- "$1" 2>/dev/null || exit ${DIR_MISSING_EXIT}; shift; exec claude "$@"`,
-      'jasmim', toWslPath(s.dir), ...claudeArgs(s, origin)
-    ]
-  } else {
-    const exe = await findClaude()
-    if (!exe) return { text: '', error: 'Claude Code não encontrado no Windows.' }
-    if (!fs.existsSync(s.dir)) return { text: '', error: `Pasta não encontrada: ${s.dir}` }
-    cmd = exe
-    args = claudeArgs(s, origin)
-    cwd = realDir(s.dir)
+  // "starting" cobre o tempo até o processo subir (findClaude é assíncrono): sem isso, dois pedidos
+  // quase juntos rodariam dois Claudes na mesma conversa
+  starting.add(id)
+  try {
+    if (s.env === 'wsl') {
+      if (!s.distro) return { text: '', error: 'distro do WSL não definida' }
+      cmd = 'wsl.exe'
+      // --exec: com "--" o wsl.exe junta tudo numa linha para um shell e o "$@" chega vazio (o claude rodava sem flags).
+      // bash -lc carrega o PATH do usuário (o instalador do Claude usa ~/.local/bin).
+      // O cd é feito aqui porque o --cd, com pasta inexistente, só avisa e roda em "/".
+      args = [
+        '-d', s.distro, '--exec', 'bash', '-lc', `cd -- "$1" 2>/dev/null || exit ${DIR_MISSING_EXIT}; shift; exec claude "$@"`,
+        'jasmim', toWslPath(s.dir), ...claudeArgs(s, origin)
+      ]
+    } else {
+      const exe = await findClaude()
+      if (!exe) return { text: '', error: 'Claude Code não encontrado no Windows.' }
+      if (!fs.existsSync(s.dir)) return { text: '', error: `Pasta não encontrada: ${s.dir}` }
+      cmd = exe
+      args = claudeArgs(s, origin)
+      cwd = realDir(s.dir)
+    }
+  } finally {
+    // o "running = true" logo abaixo é síncrono: não sobra janela entre um e outro
+    starting.delete(id)
   }
 
   push(s, { role: 'user', text, model: s.model })
   s.running = true
   s.pending = undefined
   s.blocked = undefined
+  s.blockedDanger = undefined
   lastEvent.set(id, Date.now())
   stallWarned.delete(id)
   changed(id)
@@ -403,11 +442,13 @@ export async function sendCode(id: string, prompt: string, origin: 'app' | 'voz'
         const isError = !!ev.is_error || (finalText.length < 400 && ACCOUNT_RE.test(finalText))
         if (isError) error = finalText || 'O Claude terminou com erro.'
         // modo "Editar arquivos": o que ele tentou e não pôde (não há como perguntar no -p)
-        const denials = Array.isArray(ev.permission_denials) ? ev.permission_denials : []
-        const rules = [...new Set(denials.map(denialRule).filter((r: string | null): r is string => !!r))]
-        if (rules.length) {
-          s.blocked = rules
-          push(s, { role: 'error', text: `Bloqueado por permissão: ${rules.join(', ')}` })
+        const denials = (Array.isArray(ev.permission_denials) ? ev.permission_denials : []).map(denialRule)
+        const rules = [...new Set(denials.filter((d: Denial) => d.rule && !d.danger).map((d: Denial) => d.rule!))] as string[]
+        const danger = [...new Set(denials.filter((d: Denial) => d.danger).map((d: Denial) => d.command))] as string[]
+        if (rules.length) s.blocked = rules
+        if (danger.length) s.blockedDanger = danger
+        if (rules.length || danger.length) {
+          push(s, { role: 'error', text: `Bloqueado por permissão: ${[...rules, ...danger.map((c) => `${c} (perigoso: só nos Ajustes)`)].join(', ')}` })
         }
         push(s, {
           role: isError ? 'error' : 'result',
@@ -424,8 +465,9 @@ export async function sendCode(id: string, prompt: string, origin: 'app' | 'voz'
       procs.delete(id)
       lastEvent.delete(id)
       s.running = false
-      const wasInterrupted = interrupting.delete(id)
-      const wasCancelled = cancelling.delete(id)
+      // se ele terminou sozinho antes do taskkill chegar, a tarefa valeu: anuncia normalmente
+      const wasInterrupted = interrupting.delete(id) && !gotResult
+      const wasCancelled = cancelling.delete(id) && !gotResult
       // Sem o evento "result" o pedido não terminou de verdade, mesmo com código 0:
       // vira erro no chat, senão a Jasmim anunciaria "feito" com uma resposta vazia.
       if (!gotResult) {
@@ -454,10 +496,11 @@ export async function sendCode(id: string, prompt: string, origin: 'app' | 'voz'
         s.queue = []
         return
       }
+      // na hora, sem setTimeout: um pedido novo chegando no meio não pode passar na frente e descartar este
       const next = s.queue?.shift()
       if (next) {
         changed(id)
-        setTimeout(() => sendCode(id, next.prompt, next.origin), 300)
+        void sendCode(id, next.prompt, next.origin)
       }
     })
     p.stdin?.end(text)
@@ -471,7 +514,7 @@ export async function sendCode(id: string, prompt: string, origin: 'app' | 'voz'
 export function sendOrQueue(id: string, prompt: string, origin: 'app' | 'voz', mode: 'fila' | 'interromper' = 'fila'): 'enviado' | 'na fila' | 'interrompendo' {
   const s = get(id)
   if (!s) throw new Error('conversa não encontrada')
-  if (!s.running) {
+  if (!isBusy(id)) {
     sendCode(id, prompt, origin)
     return 'enviado'
   }

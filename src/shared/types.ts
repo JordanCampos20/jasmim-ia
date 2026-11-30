@@ -142,6 +142,8 @@ export interface CodeSession {
   queue?: { prompt: string; origin: 'app' | 'voz' }[]
   /** Ferramentas/comandos negados na última tarefa (modo "Editar arquivos" não pode perguntar). */
   blocked?: string[]
+  /** Negados e perigosos (sudo, rm -rf…): a voz não libera, só à mão nos Ajustes. */
+  blockedDanger?: string[]
   /** Liberados só nesta conversa (formato --allowedTools), ex.: depois de "pode liberar". */
   extraAllowed?: string[]
   /** browser = automações no navegador (Claude + Playwright). */

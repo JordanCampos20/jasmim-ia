@@ -28,10 +28,12 @@ export type ToolOrigin = 'local' | 'celular'
  */
 const POWER_TOOLS = new Set([
   'abrir_terminal', 'digitar_terminal', 'ler_terminal', 'fechar_terminal', 'listar_servidores_ssh',
-  'automatizar_navegador', 'ajustar_projeto', 'liberar_bloqueios', 'continuar_no_terminal'
+  'automatizar_navegador', 'ajustar_projeto', 'liberar_bloqueios', 'continuar_no_terminal',
+  // clona um repositório qualquer e já manda o Claude rodar nele
+  'abrir_projeto_codigo'
 ])
-const allowed = (name: string, origin: ToolOrigin): boolean =>
-  origin === 'local' || !POWER_TOOLS.has(name) || getSettings().companionPowerTools
+const powerFromPhone = (): boolean => !!getSettings().companionPowerTools
+const allowed = (name: string, origin: ToolOrigin): boolean => origin === 'local' || !POWER_TOOLS.has(name) || powerFromPhone()
 
 export function toolsFor(origin: ToolOrigin): typeof TOOL_DEFS {
   return TOOL_DEFS.filter((t) => allowed(t.function.name, origin))
@@ -43,17 +45,29 @@ export function toolsFor(origin: ToolOrigin): typeof TOOL_DEFS {
 let turn = 0
 let pendingConfirm: { command: string; terminal: string; turn: number; at: number } | null = null
 let confirmedTurn = -1
+let lastUserText = ''
 const YES = /^\s*(sim|s|pode|pode sim|confirmo|confirma|confirmado|manda|manda ver|vai|executa|roda|claro|isso|ok|okay|beleza|pode rodar|pode executar)\b/i
+/** A fala do usuário neste turno autoriza liberar? (o texto vem do microfone/teclado, não de saída de ferramenta) */
+const AUTHORIZES = /\b(liber\w*|autoriz\w*|permit\w*|pode|sim|deixa|manda)\b/i
 const normCmd = (s: string): string => s.trim().replace(/\s+/g, ' ')
 
 /** Chamado a cada fala nova do usuário, antes do cérebro. */
 export function beginTurn(userText: string): void {
   turn++
+  lastUserText = userText
   if (pendingConfirm && pendingConfirm.turn === turn - 1 && Date.now() - pendingConfirm.at < 3 * 60_000 && YES.test(userText)) {
     confirmedTurn = turn
   } else {
     pendingConfirm = null
   }
+}
+
+/** A última linha do terminal é uma pergunta de confirmação de um programa? Devolve a pergunta. */
+function confirmationPrompt(tail: string): string | undefined {
+  const last = tail.split('\n').map((l) => l.trim()).filter(Boolean).pop() ?? ''
+  const isPrompt =
+    /\[(y\/n|y\/N|Y\/n|s\/n|S\/n|s\/N)\]|\((y\/n|yes\/no|s\/n|sim\/não)\)|\b(are you sure|continue\?|proceed\?|do you want to continue|overwrite\?|delete\?|tem certeza|deseja continuar|confirma\?)/i.test(last)
+  return isPrompt ? last.slice(-200) : undefined
 }
 
 const PERM_BY_NAME: Record<string, CodePermission> = { planejar: 'plan', editar: 'acceptEdits', tudo: 'bypassPermissions' }
@@ -202,6 +216,15 @@ export async function runTool(name: string, args: Record<string, unknown>, origi
         if (!s) {
           return { data: { ok: false, erro: args.projeto ? `não achei a conversa de código "${args.projeto}"; se for uma pasta nova ou que ainda não está na lista, use abrir_projeto_codigo` : 'não há conversas de código; use abrir_projeto_codigo para criar uma' } }
         }
+        // pelo celular: nada de "tudo liberado" nem navegador (seria rodar qualquer coisa no PC com o token)
+        if (origin === 'celular' && !powerFromPhone() && (s.permission === 'bypassPermissions' || s.kind === 'browser')) {
+          return {
+            data: {
+              ok: false,
+              erro: `o projeto ${s.title} está em "${PERM_LABEL[s.permission]}"${s.kind === 'browser' ? ' (navegador)' : ''}; pelo celular só dá para pedir em projetos com edição controlada. Dá para liberar em Celular, no PC.`
+            }
+          }
+        }
         const leftPlan = args.implementar === true && s.permission === 'plan'
         if (leftPlan) updateCode(s.id, { permission: editMode(s) })
         // roda em segundo plano: a resposta falada sai já, e o resultado é anunciado quando terminar
@@ -238,10 +261,24 @@ export async function runTool(name: string, args: Record<string, unknown>, origi
         return { data: { ok: true, conversa: s.title, modelo: s.model, modo: PERM_LABEL[s.permission], info: s.running ? 'vale a partir do próximo pedido' : undefined } }
       }
       case 'liberar_bloqueios': {
+        // só com a fala do usuário neste turno pedindo/autorizando: um pedido escrito numa página ou num relato não basta
+        if (!AUTHORIZES.test(lastUserText)) {
+          return { data: { ok: false, erro: 'só libero quando o usuário autoriza falando ("pode liberar"); pergunte a ele primeiro' } }
+        }
         const { s, erro } = sessionOrError(args.projeto)
         if (!s) return { data: { ok: false, erro } }
+        const danger = s.blockedDanger ?? []
         const rules = allowBlocked(s.id)
-        if (!rules.length) return { data: { ok: false, erro: `não há nada bloqueado no ${s.title}` } }
+        if (!rules.length) {
+          return {
+            data: {
+              ok: false,
+              erro: danger.length
+                ? `o que foi bloqueado é perigoso (${danger.join(', ')}) e não libero por voz; o usuário pode liberar à mão em Ajustes → comandos liberados`
+                : `não há nada bloqueado no ${s.title}`
+            }
+          }
+        }
         if (args.continuar !== false) {
           sendOrQueue(s.id, `Liberei estes comandos: ${rules.join(', ')}. Continue de onde parou.`, 'voz')
         }
@@ -311,10 +348,28 @@ export async function runTool(name: string, args: Record<string, unknown>, origi
         const t = findTerminal(args.terminal ? String(args.terminal) : undefined)
         if (!t) return { data: { ok: false, erro: 'não há terminal aberto; use abrir_terminal antes' } }
         const texto = args.texto !== undefined ? String(args.texto) : undefined
+        const tecla = args.tecla ? String(args.tecla).toLowerCase() : undefined
+        // Responder "y"/Enter a uma pergunta do programa ("Are you sure? [y/N]") também passa pela trava:
+        // a pergunta pode ser de um comando destrutivo, e a saída do terminal pode tentar induzir a resposta.
+        const prompt = confirmationPrompt(readTerminal(t.id, 4))
+        const answersPrompt = !!prompt && (tecla === 'y' || tecla === 'enter' || (!!texto && /^\s*(y|yes|s|sim)\s*$/i.test(texto)))
+        // o que fica guardado para conferir depois do "sim"
+        const key = texto !== undefined ? texto : `[tecla ${tecla}]`
+        const ok = !!pendingConfirm && confirmedTurn === turn && pendingConfirm.terminal === t.id && normCmd(pendingConfirm.command) === normCmd(key)
+        if (answersPrompt && !ok) {
+          pendingConfirm = { command: key, terminal: t.id, turn, at: Date.now() }
+          return {
+            data: {
+              ok: false,
+              precisa_confirmar: true,
+              terminal: t.title,
+              pergunta_do_programa: prompt,
+              erro: 'isso responde "sim" a uma pergunta do programa no terminal: leia a pergunta para o usuário e pergunte se pode confirmar'
+            }
+          }
+        }
         // só vale como confirmado o mesmo comando que ficou pendente, depois de um "sim" do usuário
-        const ok =
-          !!texto && !!pendingConfirm && confirmedTurn === turn && pendingConfirm.terminal === t.id && normCmd(pendingConfirm.command) === normCmd(texto)
-        const r = typeInTerminal(t.id, { texto, enviar: args.enviar !== false, tecla: args.tecla ? String(args.tecla) : undefined, confirmado: ok })
+        const r = typeInTerminal(t.id, { texto, enviar: args.enviar !== false, tecla, confirmado: ok })
         if (ok) pendingConfirm = null
         if (!r.ok) {
           if (r.precisa_confirmar && texto) pendingConfirm = { command: texto, terminal: t.id, turn, at: Date.now() }

@@ -39,7 +39,8 @@ export function Phone({ state }: PageProps): JSX.Element {
           <div className="grow">
             <strong>Comandos de computador pelo celular</strong>
             <p className="muted small">
-              Deixa o celular abrir terminais, digitar comandos, acessar servidores SSH, automatizar o navegador e liberar
+              Deixa o celular abrir terminais, digitar comandos, acessar servidores SSH, automatizar o navegador, criar projetos
+              (clonando repositórios), pedir ao Claude em projetos com “tudo liberado” e liberar
               permissões do Claude. Desligado, isso só funciona falando com o PC. Ligue só se a sua rede for confiável.
             </p>
           </div>

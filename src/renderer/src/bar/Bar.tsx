@@ -57,6 +57,8 @@ export function Bar(): JSX.Element {
   const startRef = useRef<(follow?: boolean) => void>(() => {})
   const [following, setFollowing] = useState(false)
   const followRef = useRef(false)
+  /** Cada início de escuta ganha um número; cancelar durante o bipe só troca o número. */
+  const startToken = useRef(0)
   // Avisos (ex.: "projeto X pronto") que chegam enquanto você fala ou ela responde: saem na vez deles.
   const queue = useRef<{ text: string; expectReply: boolean }[]>([])
 
@@ -112,9 +114,10 @@ export function Bar(): JSX.Element {
       setPhase('answer')
       window.clearTimeout(hideTimer.current)
       const mode = settings?.conversationMode ?? 'perguntas'
+      // Avisos (projeto pronto, lembrete) só reabrem o microfone quando perguntam algo (expectReply).
+      // Respostas a um pedido de voz: quando são pergunta, ou sempre, no modo "sempre".
       const follow =
-        mode !== 'nunca' && !c && (opts.voice || opts.expectReply !== undefined) &&
-        (mode === 'sempre' || !!opts.expectReply || isQuestion(text))
+        mode !== 'nunca' && !c && (opts.expectReply === true || (!!opts.voice && (mode === 'sempre' || isQuestion(text))))
       const after = (): void => {
         if (follow) startRef.current(true)
         else collapse(c ? 7000 : 2500)
@@ -172,9 +175,11 @@ export function Bar(): JSX.Element {
     if (!follow) setReply('') // na escuta automática a pergunta dela fica visível
     setCard(undefined)
     setPhase('listening')
+    const my = ++startToken.current
     ding()
     await new Promise((r) => window.setTimeout(r, 260))
-    if (phaseRef.current !== 'listening') return // cancelado durante o bipe
+    // × ou atalho durante o bipe (ainda sem gravador), ou outro start por cima: não grava
+    if (my !== startToken.current) return
     try {
       recRef.current = await startRecording({
         onLevel: (l) => setLevels((prev) => [...prev.slice(1), l]),
@@ -192,11 +197,21 @@ export function Bar(): JSX.Element {
   }, [collapse, fail, handleAudio])
   startRef.current = start
 
+  /** × da barra: cancela a gravação, ou o início dela se ainda estiver no bipe. */
+  const cancelListen = useCallback(() => {
+    if (recRef.current) return recRef.current.cancel()
+    startToken.current++
+    setLevels(Array(BARS).fill(0))
+    collapse(0)
+  }, [collapse])
+
   const toggle = useCallback(() => {
     const p = phaseRef.current
-    if (p === 'listening') recRef.current?.stop()
-    else if (p === 'idle' || p === 'panel' || p === 'answer' || p === 'error') start()
-  }, [start])
+    if (p === 'listening') {
+      if (recRef.current) recRef.current.stop()
+      else cancelListen()
+    } else if (p === 'idle' || p === 'panel' || p === 'answer' || p === 'error') start()
+  }, [start, cancelListen])
 
   useEffect(() => window.jasmim.onBarToggle(toggle), [toggle])
   useEffect(
@@ -332,7 +347,7 @@ export function Bar(): JSX.Element {
               ))}
             </div>
             <span className="pill-label">{following ? 'Pode responder…' : 'Ouvindo…'}</span>
-            <button className="pill-x" onClick={() => recRef.current?.cancel()} aria-label="Cancelar">
+            <button className="pill-x" onClick={cancelListen} aria-label="Cancelar">
               ×
             </button>
           </div>

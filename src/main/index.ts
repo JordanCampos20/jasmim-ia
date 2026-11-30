@@ -201,6 +201,15 @@ function showMain(page?: Page): void {
   if (page) win.webContents.send('app:navigate', page)
 }
 
+/**
+ * A barra fala um aviso (projeto pronto/pendente, navegador, tarefa travada) e ele entra no histórico,
+ * para o cérebro entender a resposta curta do usuário. Termina em "?": ela já volta a ouvir.
+ */
+function announceInBar(text: string, expectReply = /\?\s*$/.test(text)): void {
+  store.pushHistory({ id: store.newId(), role: 'assistant', content: text, at: Date.now() })
+  bar?.webContents.send('bar:announce', text, expectReply)
+}
+
 function registerHotkey(): void {
   globalShortcut.unregisterAll()
   try {
@@ -384,13 +393,18 @@ if (!app.requestSingleInstanceLock()) {
         const notifyDesktop = !win?.isFocused()
         // O que ficou em aberto além do que o Claude escreveu: bloqueio de permissão ou plano esperando aprovação.
         const blocked = s.blocked?.length ? s.blocked.map(humanRule).join(', ') : ''
+        const danger = s.blockedDanger?.length ? s.blockedDanger.join(', ') : ''
+        // perigoso (sudo, rm -rf…) não vira pergunta: a voz não libera, só à mão nos Ajustes
+        const dangerNote = danger ? ` Ele também tentou rodar ${danger}, que é perigoso; isso eu não libero por voz, só nos Ajustes.` : ''
         const extra = result.error
           ? undefined
           : blocked
-            ? `Ele foi bloqueado ao tentar rodar ${blocked}. Quer que eu libere?`
-            : s.permission === 'plan'
-              ? 'Quer que ele implemente o plano?'
-              : undefined
+            ? `Ele foi bloqueado ao tentar rodar ${blocked}.${dangerNote} Quer que eu libere ${blocked}?`
+            : danger
+              ? undefined
+              : s.permission === 'plan'
+                ? 'Quer que ele implemente o plano?'
+                : undefined
         if (origin !== 'voz' && !notifyDesktop) {
           // ninguém vai ouvir agora: marca a pendência sem gastar uma chamada do cérebro
           setCodePending(s.id, extra ?? (result.error ? undefined : quickPending(result.text)))
@@ -400,23 +414,18 @@ if (!app.requestSingleInstanceLock()) {
           ? { fala: `${s.title}: deu erro. ${result.error.slice(0, 160)}`, pergunta: undefined as string | undefined }
           : await summarizeForSpeech(result.text, s.title)
         if (extra && !sum.pergunta) sum = { fala: `${sum.fala.replace(/\s*$/, '')} ${extra}`, pergunta: extra }
+        else if (danger && !blocked) sum = { ...sum, fala: `${sum.fala.replace(/\s*$/, '')}${dangerNote}` }
         const msg = sum.fala
         setCodePending(s.id, sum.pergunta)
-        if (origin === 'voz') {
-          // entra no histórico: quando o usuário responder "ah, é tal coisa", o cérebro sabe do que se trata
-          store.pushHistory({ id: store.newId(), role: 'assistant', content: msg, at: Date.now() })
-          bar?.webContents.send('bar:announce', msg, !!sum.pergunta)
-        }
+        // entra no histórico: quando o usuário responder "ah, é tal coisa", o cérebro sabe do que se trata
+        if (origin === 'voz') announceInBar(msg, !!sum.pergunta)
         if (notifyDesktop) {
           const n = new Notification({ title: `Claude · ${s.title}`, body: msg.slice(0, 240), icon: unpacked(icon) })
           n.on('click', () => showMain('codigo'))
           n.show()
         }
       },
-      (text) => {
-        store.pushHistory({ id: store.newId(), role: 'assistant', content: text, at: Date.now() })
-        bar?.webContents.send('bar:announce', text, /\?\s*$/.test(text))
-      },
+      (text) => announceInBar(text),
       (id) => {
         // conversa criada/aberta por voz: mostra na tela Código
         showMain('codigo')
@@ -428,10 +437,7 @@ if (!app.requestSingleInstanceLock()) {
       showMain('terminal')
       win?.webContents.send('term:change', id)
     }
-    toolHooks.announce = (text) => {
-      store.pushHistory({ id: store.newId(), role: 'assistant', content: text, at: Date.now() })
-      bar?.webContents.send('bar:announce', text, /\?\s*$/.test(text))
-    }
+    toolHooks.announce = (text) => announceInBar(text)
     registerIpc()
     registerHotkey()
     onMediaChange((m) => {
