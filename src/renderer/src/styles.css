@@ -88,6 +88,8 @@ kbd {
 .pill-answer { width: 460px; padding: 4px 0 6px; cursor: pointer; }
 .pill-answer .pill-row { align-items: flex-start; padding-top: 6px; }
 .pill-answer .orb { margin-top: 3px; }
+.pill-listen { width: 460px; padding-bottom: 2px; }
+.pill-listen .pill-said { white-space: normal; padding-bottom: 2px; }
 .pill-said { padding: 6px 14px 0 38px; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pill-reply { font-size: 13.5px; line-height: 1.45; }
 .pill-answer .weather { margin: 2px 12px 8px; }
@@ -299,6 +301,7 @@ input:focus, select:focus { border-color: var(--accent); }
 .code-item-main strong { font-size: 13px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .code-item-main span { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .code-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--line-2); }
+.code-dot-pending { background: var(--accent); box-shadow: 0 0 6px var(--accent); }
 .code-dot-run { background: var(--leaf); box-shadow: 0 0 8px var(--leaf); animation: pulse 1.2s ease-in-out infinite; }
 .code-main { overflow: hidden; display: flex; flex-direction: column; min-width: 0; }
 .code-form { overflow-y: auto; width: 100%; }
@@ -349,3 +352,18 @@ input:focus, select:focus { border-color: var(--accent); }
   .grid4 { grid-template-columns: repeat(2, 1fr); }
   .modes { grid-template-columns: 1fr; }
 }
+
+/* ---------- Terminal ---------- */
+.term-ssh { display: flex; gap: 6px; margin-top: 2px; }
+.term-ssh input { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--line-2); border-radius: 10px; padding: 7px 10px; color: var(--text); font: inherit; font-size: 12.5px; outline: none; }
+.term-ssh input:focus { border-color: var(--accent); }
+.term-sep { height: 1px; background: var(--line); margin: 10px 2px; }
+.code-list .code-item { cursor: pointer; }
+.term-close { margin-left: auto; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; border: 0; background: none; color: var(--muted); opacity: 0; }
+.code-item:hover .term-close, .code-item-on .term-close { opacity: 1; }
+.term-close:hover { background: var(--line); color: var(--text); }
+.term-wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.term-box { flex: 1; min-height: 0; padding: 8px 10px; background: #0a0c0b; }
+.term-box .xterm { height: 100%; }
+.term-examples { padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.term-page .code-new { margin-bottom: 4px; }

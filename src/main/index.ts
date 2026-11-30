@@ -4,12 +4,16 @@ import {
 } from 'electron'
 import path from 'node:path'
 import icon from '../../resources/icon.png?asset'
-import type { AppState, CodeSession, MediaAction, MemoryCategory, NewCodeSession, Page, ProviderId, Settings } from '../shared/types'
-import { ask, brainChain, summarizeForSpeech, testBrain, transcribe, voiceReady } from './assistant'
+import type { AppState, CodeSession, MediaAction, MemoryCategory, NewCodeSession, NewTerminal, Page, ProviderId, Settings } from '../shared/types'
+import { ask, brainChain, humanRule, quickPending, summarizeForSpeech, testBrain, transcribe, voiceReady } from './assistant'
+import {
+  closeAllTerminals, closeTerminal, createTerminal, listTerminals, resizeTerminal, sshHosts, terminalBuffer, writeTerminal
+} from './terminal'
+import { toolHooks } from './tools'
 import { claudeAvailableSync, findClaude } from './claude'
 import {
   codeDirExists, codeEnvs, createCode, deleteCode, installClaudeInWsl, listCode, loadCode, openCodeFolder, openCodeTerminal, sendCode,
-  stopAllCode, stopCode, updateCode
+  setCodePending, stopAllCode, stopCode, updateCode
 } from './code'
 import { syncClaudeToWsl } from './claude-sync'
 import { companionInfo, notifyCompanion, refreshCompanionInfo, startCompanion, stopCompanion } from './companion'
@@ -92,7 +96,7 @@ async function syncCompanion(): Promise<void> {
     await startCompanion({
       transcribe: transcribeForPhone,
       ask: async (text) => {
-        const r = await ask(text, 'texto')
+        const r = await ask(text, 'texto', 'celular')
         broadcast()
         return r
       },
@@ -197,6 +201,15 @@ function showMain(page?: Page): void {
   if (page) win.webContents.send('app:navigate', page)
 }
 
+/**
+ * A barra fala um aviso (projeto pronto/pendente, navegador, tarefa travada) e ele entra no histórico,
+ * para o cérebro entender a resposta curta do usuário. Termina em "?": ela já volta a ouvir.
+ */
+function announceInBar(text: string, expectReply = /\?\s*$/.test(text)): void {
+  store.pushHistory({ id: store.newId(), role: 'assistant', content: text, at: Date.now() })
+  bar?.webContents.send('bar:announce', text, expectReply)
+}
+
 function registerHotkey(): void {
   globalShortcut.unregisterAll()
   try {
@@ -258,6 +271,7 @@ function registerIpc(): void {
     installUpdate(() => {
       quitting = true
       stopAllCode()
+      closeAllTerminals()
     })
   )
   ipcMain.handle('tts:speak', async (_e, text: string) => {
@@ -269,6 +283,14 @@ function registerIpc(): void {
       return { error: (e as Error).message }
     }
   })
+  // terminais
+  ipcMain.handle('term:list', () => listTerminals())
+  ipcMain.handle('term:create', (_e, t: NewTerminal) => createTerminal(t))
+  ipcMain.handle('term:buffer', (_e, id: string) => terminalBuffer(id))
+  ipcMain.on('term:write', (_e, id: string, data: string) => writeTerminal(String(id), String(data)))
+  ipcMain.on('term:resize', (_e, id: string, cols: number, rows: number) => resizeTerminal(String(id), Number(cols), Number(rows)))
+  ipcMain.on('term:close', (_e, id: string) => closeTerminal(String(id)))
+  ipcMain.handle('ssh:hosts', () => sshHosts())
   // código
   ipcMain.handle('code:list', () => listCode())
   ipcMain.handle('code:envs', (_e, refresh?: boolean) => codeEnvs(!!refresh))
@@ -366,18 +388,56 @@ if (!app.requestSingleInstanceLock()) {
         for (const w of BrowserWindow.getAllWindows()) w.webContents.send('code:update', id)
       },
       async (s, result, origin) => {
-        // Pedido feito por voz: anuncia o resumo na barra. Sempre: notifica se o app não está em foco.
+        // Pedido feito por voz: anuncia o resumo na barra (e, se o Claude parou com uma pergunta, já ouve a resposta).
+        // Sempre: notifica se o app não está em foco.
         const notifyDesktop = !win?.isFocused()
-        if (origin !== 'voz' && !notifyDesktop) return // ninguém vai ler: não gasta uma chamada do cérebro
-        const msg = result.error ? `${s.title}: deu erro. ${result.error.slice(0, 160)}` : await summarizeForSpeech(result.text, s.title)
-        if (origin === 'voz') bar?.webContents.send('bar:announce', msg)
+        // O que ficou em aberto além do que o Claude escreveu: bloqueio de permissão ou plano esperando aprovação.
+        const blocked = s.blocked?.length ? s.blocked.map(humanRule).join(', ') : ''
+        const danger = s.blockedDanger?.length ? s.blockedDanger.join(', ') : ''
+        // perigoso (sudo, rm -rf…) não vira pergunta: a voz não libera, só à mão nos Ajustes
+        const dangerNote = danger ? ` Ele também tentou rodar ${danger}, que é perigoso; isso eu não libero por voz, só nos Ajustes.` : ''
+        const extra = result.error
+          ? undefined
+          : blocked
+            ? `Ele foi bloqueado ao tentar rodar ${blocked}.${dangerNote} Quer que eu libere ${blocked}?`
+            : danger
+              ? undefined
+              : s.permission === 'plan'
+                ? 'Quer que ele implemente o plano?'
+                : undefined
+        if (origin !== 'voz' && !notifyDesktop) {
+          // ninguém vai ouvir agora: marca a pendência sem gastar uma chamada do cérebro
+          setCodePending(s.id, extra ?? (result.error ? undefined : quickPending(result.text)))
+          return
+        }
+        let sum = result.error
+          ? { fala: `${s.title}: deu erro. ${result.error.slice(0, 160)}`, pergunta: undefined as string | undefined }
+          : await summarizeForSpeech(result.text, s.title)
+        if (extra && !sum.pergunta) sum = { fala: `${sum.fala.replace(/\s*$/, '')} ${extra}`, pergunta: extra }
+        else if (danger && !blocked) sum = { ...sum, fala: `${sum.fala.replace(/\s*$/, '')}${dangerNote}` }
+        const msg = sum.fala
+        setCodePending(s.id, sum.pergunta)
+        // entra no histórico: quando o usuário responder "ah, é tal coisa", o cérebro sabe do que se trata
+        if (origin === 'voz') announceInBar(msg, !!sum.pergunta)
         if (notifyDesktop) {
           const n = new Notification({ title: `Claude · ${s.title}`, body: msg.slice(0, 240), icon: unpacked(icon) })
           n.on('click', () => showMain('codigo'))
           n.show()
         }
+      },
+      (text) => announceInBar(text),
+      (id) => {
+        // conversa criada/aberta por voz: mostra na tela Código
+        showMain('codigo')
+        win?.webContents.send('code:select', id)
       }
     )
+    // terminal aberto por voz: mostra na tela Terminal
+    toolHooks.showTerminal = (id) => {
+      showMain('terminal')
+      win?.webContents.send('term:change', id)
+    }
+    toolHooks.announce = (text) => announceInBar(text)
     registerIpc()
     registerHotkey()
     onMediaChange((m) => {
@@ -417,6 +477,7 @@ if (!app.requestSingleInstanceLock()) {
     stopMedia()
     stopCompanion()
     stopAllCode()
+    closeAllTerminals()
   })
   app.on('window-all-closed', () => { /* continua rodando na bandeja */ })
 }

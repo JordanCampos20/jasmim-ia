@@ -1,7 +1,7 @@
 import type { AskResult, Card } from '../shared/types'
 import { runClaude } from './claude'
 import { getHistory, getSettings, newId, pushHistory } from './store'
-import { TOOL_DEFS, runTool } from './tools'
+import { runTool, toolsFor, type ToolOrigin } from './tools'
 
 /**
  * O Claude Code em modo -p não chama as ferramentas do app diretamente,
@@ -16,8 +16,8 @@ interface Parsed {
   acoes: { ferramenta: string; args?: Record<string, unknown> }[]
 }
 
-function toolProtocol(): string {
-  const list = TOOL_DEFS.map(
+function toolProtocol(origin: ToolOrigin): string {
+  const list = toolsFor(origin).map(
     (t) => `- ${t.function.name}: ${t.function.description} Parâmetros: ${JSON.stringify(t.function.parameters.properties)}`
   ).join('\n')
   return [
@@ -41,9 +41,9 @@ export function parseReply(raw: string): Parsed | null {
   }
 }
 
-export async function askClaude(text: string, source: 'voz' | 'texto', systemPrompt: string): Promise<AskResult> {
+export async function askClaude(text: string, source: 'voz' | 'texto', systemPrompt: string, origin: ToolOrigin = 'local'): Promise<AskResult> {
   const s = getSettings()
-  const sys = systemPrompt + '\n\n' + toolProtocol()
+  const sys = systemPrompt + '\n\n' + toolProtocol(origin)
   const convo = [
     ...getHistory()
       .slice(-10)
@@ -61,7 +61,7 @@ export async function askClaude(text: string, source: 'voz' | 'texto', systemPro
       reply = first.fala.trim()
       const results: { ferramenta: string; resultado: unknown }[] = []
       for (const a of first.acoes.slice(0, 4)) {
-        const r = await runTool(String(a.ferramenta), a.args ?? {})
+        const r = await runTool(String(a.ferramenta), a.args ?? {}, origin)
         if (r.card) card = r.card
         results.push({ ferramenta: String(a.ferramenta), resultado: r.data })
       }

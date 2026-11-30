@@ -1,4 +1,4 @@
-import { Bell, Brain, Code as CodeIcon, Home, MessageCircle, Network, Pin, PinOff, Settings as Cog, Smartphone } from 'lucide-react'
+import { Bell, Brain, Code as CodeIcon, Home, MessageCircle, Network, Pin, PinOff, Settings as Cog, Smartphone, SquareTerminal } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import type { AppState, Page } from '../../../shared/types'
 import { Brain as BrainPage } from './pages/Brain'
@@ -9,11 +9,13 @@ import { MemoryPage } from './pages/Memory'
 import { Phone } from './pages/Phone'
 import { Reminders } from './pages/Reminders'
 import { SettingsPage } from './pages/Settings'
+import { TerminalPage } from './pages/Terminal'
 
 const NAV: { id: Page; label: string; icon: typeof Home }[] = [
   { id: 'inicio', label: 'Início', icon: Home },
   { id: 'conversa', label: 'Conversa', icon: MessageCircle },
   { id: 'codigo', label: 'Código', icon: CodeIcon },
+  { id: 'terminal', label: 'Terminal', icon: SquareTerminal },
   { id: 'cerebro', label: 'Cérebro', icon: Brain },
   { id: 'memoria', label: 'Memória', icon: Network },
   { id: 'lembretes', label: 'Lembretes', icon: Bell },
@@ -73,6 +75,7 @@ export function App(): JSX.Element {
         {page === 'inicio' && <HomePage {...props} />}
         {page === 'conversa' && <Chat {...props} />}
         {page === 'codigo' && <Code {...props} />}
+        {page === 'terminal' && <TerminalPage {...props} />}
         {page === 'cerebro' && <BrainPage {...props} />}
         {page === 'memoria' && <MemoryPage {...props} />}
         {page === 'lembretes' && <Reminders {...props} />}

@@ -22,6 +22,8 @@ files:
 # O PowerShell (tocando agora) e as notificações do Windows precisam de arquivos reais, fora do app.asar.
 asarUnpack:
   - resources/**
+  # terminal (PTY): binários nativos precisam ficar fora do asar
+  - node_modules/@lydell/**
 
 win:
   target:
