@@ -49,11 +49,9 @@ export function TerminalPage({ state }: PageProps): JSX.Element {
   return (
     <div className="code term-page">
       <aside className="code-list">
-        {state.platform === 'win32' && (
-          <button className="btn btn-primary code-new" onClick={() => open({ kind: 'windows' })}>
-            <Plus size={15} /> PowerShell
-          </button>
-        )}
+        <button className="btn btn-primary code-new" onClick={() => open({ kind: 'windows' })}>
+          <Plus size={15} /> {state.platform === 'win32' ? 'PowerShell' : 'Terminal'}
+        </button>
         {envs?.distros.map((d) => (
           <button key={d.name} className="btn code-new" onClick={() => open({ kind: 'wsl', distro: d.name })}>
             <SquareTerminal size={15} /> WSL {d.name}

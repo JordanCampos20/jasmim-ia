@@ -71,7 +71,7 @@ export function Code(_props: PageProps): JSX.Element {
             <span className="code-item-main">
               <strong>{s.title}</strong>
               <span>
-                {s.env === 'wsl' ? `WSL · ${s.distro}` : 'Windows'} · {s.model}
+                {s.kind === 'browser' ? 'Automações no navegador' : s.env === 'wsl' ? `WSL · ${s.distro}` : 'Windows'} · {s.model}
               </span>
             </span>
           </button>

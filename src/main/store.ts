@@ -34,6 +34,7 @@ export const DEFAULT_SETTINGS: Settings = {
   conversationMode: 'perguntas',
   codeProjectsDir: '',
   codeProjectsDirWsl: '~/projetos',
+  companionPowerTools: false,
   codeAllowedCommands: [
     'Bash(npm test:*)',
     'Bash(npm run:*)',

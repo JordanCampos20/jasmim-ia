@@ -173,6 +173,8 @@ export function Bar(): JSX.Element {
     setCard(undefined)
     setPhase('listening')
     ding()
+    await new Promise((r) => window.setTimeout(r, 260))
+    if (phaseRef.current !== 'listening') return // cancelado durante o bipe
     try {
       recRef.current = await startRecording({
         onLevel: (l) => setLevels((prev) => [...prev.slice(1), l]),

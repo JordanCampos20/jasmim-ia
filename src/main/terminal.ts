@@ -1,7 +1,23 @@
 import { app, BrowserWindow } from 'electron'
-import { spawn as ptySpawn, type IPty } from '@lydell/node-pty'
+import type { IPty } from '@lydell/node-pty'
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
+
+type PtyModule = typeof import('@lydell/node-pty')
+let ptyMod: PtyModule | null = null
+
+/**
+ * Carrega o node-pty sob demanda. No app instalado, direto de app.asar.unpacked: o binário nativo
+ * e a worker thread que lê a saída do ConPTY não funcionam lendo de dentro do app.asar.
+ */
+function pty(): PtyModule {
+  if (ptyMod) return ptyMod
+  const unpacked = path.join(process.resourcesPath ?? '', 'app.asar.unpacked', 'node_modules', '@lydell', 'node-pty')
+  const req = createRequire(__filename)
+  ptyMod = (app.isPackaged && fs.existsSync(unpacked) ? req(unpacked) : req('@lydell/node-pty')) as PtyModule
+  return ptyMod
+}
 import type { NewTerminal, TerminalInfo } from '../shared/types'
 import { newId } from './store'
 
@@ -34,6 +50,7 @@ const HOST_RE = /^(?!-)([\w.-]+@)?[\w.-]+(:\d{1,5})?$/
 function command(t: NewTerminal): { file: string; args: string[]; cwd: string; title: string; target?: string } {
   const home = app.getPath('home')
   if (t.kind === 'wsl') {
+    if (process.platform !== 'win32') throw new Error('WSL só existe no Windows')
     if (!t.distro || !DISTRO_RE.test(t.distro)) throw new Error('distro do WSL inválida')
     const cwd = t.cwd?.trim() || '~'
     return { file: 'wsl.exe', args: ['-d', t.distro, '--cd', cwd], cwd: home, title: `WSL ${t.distro}`, target: t.distro }
@@ -48,7 +65,7 @@ function command(t: NewTerminal): { file: string; args: string[]; cwd: string; t
       if (!DISTRO_RE.test(t.distro)) throw new Error('distro do WSL inválida')
       return { file: 'wsl.exe', args: ['-d', t.distro, '--exec', 'ssh', ...sshArgs], cwd: home, title: `SSH ${addr}`, target: addr }
     }
-    return { file: 'ssh.exe', args: sshArgs, cwd: home, title: `SSH ${addr}`, target: addr }
+    return { file: process.platform === 'win32' ? 'ssh.exe' : 'ssh', args: sshArgs, cwd: home, title: `SSH ${addr}`, target: addr }
   }
   const cwd = t.cwd?.trim() && fs.existsSync(t.cwd.trim()) ? t.cwd.trim() : home
   return process.platform === 'win32'
@@ -67,21 +84,26 @@ export function createTerminal(t: NewTerminal): TerminalInfo {
     alive: true,
     createdAt: Date.now()
   }
-  const pty = ptySpawn(c.file, c.args, {
+  const proc = pty().spawn(c.file, c.args, {
     name: 'xterm-256color',
     cols: 120,
     rows: 30,
     cwd: c.cwd,
     env: { ...process.env } as Record<string, string>
   })
-  const term: Term = { info, pty, buf: '' }
+  const term: Term = { info, pty: proc, buf: '' }
   terms.set(info.id, term)
   active = info.id
-  pty.onData((data) => {
-    term.buf = (term.buf + data).slice(-MAX_BUF)
+  proc.onData((data) => {
+    term.buf += data
+    if (term.buf.length > MAX_BUF) {
+      // corta numa quebra de linha: cortar no meio de um código de cor deixa lixo no começo ao redesenhar
+      const cut = term.buf.indexOf('\n', term.buf.length - MAX_BUF)
+      term.buf = cut >= 0 ? term.buf.slice(cut + 1) : term.buf.slice(-MAX_BUF)
+    }
     broadcast('term:data', info.id, data)
   })
-  pty.onExit(({ exitCode }) => {
+  proc.onExit(({ exitCode }) => {
     info.alive = false
     const msg = `\r\n\x1b[90m[processo terminou com código ${exitCode}]\x1b[0m\r\n`
     term.buf += msg

@@ -96,7 +96,7 @@ async function syncCompanion(): Promise<void> {
     await startCompanion({
       transcribe: transcribeForPhone,
       ask: async (text) => {
-        const r = await ask(text, 'texto')
+        const r = await ask(text, 'texto', 'celular')
         broadcast()
         return r
       },
@@ -427,6 +427,10 @@ if (!app.requestSingleInstanceLock()) {
     toolHooks.showTerminal = (id) => {
       showMain('terminal')
       win?.webContents.send('term:change', id)
+    }
+    toolHooks.announce = (text) => {
+      store.pushHistory({ id: store.newId(), role: 'assistant', content: text, at: Date.now() })
+      bar?.webContents.send('bar:announce', text, /\?\s*$/.test(text))
     }
     registerIpc()
     registerHotkey()

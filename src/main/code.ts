@@ -40,7 +40,8 @@ export function loadCode(
   announce = onAnnounce
   opened = onOpened
   try {
-    sessions = (JSON.parse(fs.readFileSync(file(), 'utf8')) as CodeSession[]).map((s) => ({ ...s, running: false }))
+    // o processo não sobrevive a reiniciar o app: a fila também não
+    sessions = (JSON.parse(fs.readFileSync(file(), 'utf8')) as CodeSession[]).map((s) => ({ ...s, running: false, queue: [] }))
   } catch {
     sessions = []
   }
@@ -229,8 +230,8 @@ function describeTool(s: CodeSession, name: string, input: Record<string, unknow
 }
 
 /** O usuário fala com o Claude pela Jasmim: perguntas claras no fim e nada que trave o -p para sempre. */
+const VOICE_LINE = 'Este pedido veio por voz, através da assistente Jasmim, que resume suas respostas em voz alta.'
 const VOICE_HINT = [
-  'Você está sendo usado por voz, através da assistente Jasmim, que resume suas respostas em voz alta.',
   'Quando precisar de uma decisão ou informação do usuário, pare e termine a resposta com UMA pergunta curta e clara.',
   'Não rode em primeiro plano processos que não terminam sozinhos (servidor de desenvolvimento, watch, tail -f): use execução em segundo plano e informe a URL/porta.',
   'Termine com um resumo de poucas frases do que foi feito.'
@@ -245,35 +246,62 @@ const BROWSER_HINT = [
 
 const PLAYWRIGHT_MCP = '@playwright/mcp@0.0.85'
 
-function browserMcpConfig(): string {
+const isWin = process.platform === 'win32'
+
+/** Arquivo com o servidor do Playwright; caminho como o Claude daquele ambiente enxerga. */
+function browserMcpConfig(s: CodeSession): string {
   const profile = path.join(app.getPath('userData'), 'navegador')
-  // cmd /c: o npx do Windows é um .cmd. No WSL o cmd.exe roda pelo interop e o navegador abre no Windows.
-  const cmd = 'cmd.exe'
-  return JSON.stringify({
-    mcpServers: {
-      playwright: { command: cmd, args: ['/c', 'npx', '-y', PLAYWRIGHT_MCP, '--browser', 'msedge', '--user-data-dir', profile] }
-    }
+  // Windows: cmd /c porque o npx é um .cmd; no WSL o cmd.exe roda pelo interop e o navegador abre no Windows.
+  // Mac: npx direto, com o Chrome.
+  const server = isWin
+    ? { command: 'cmd.exe', args: ['/c', 'npx', '-y', PLAYWRIGHT_MCP, '--browser', 'msedge', '--user-data-dir', profile] }
+    : { command: 'npx', args: ['-y', PLAYWRIGHT_MCP, '--browser', 'chrome', '--user-data-dir', profile] }
+  const f = path.join(app.getPath('userData'), 'navegador-mcp.json')
+  fs.writeFileSync(f, JSON.stringify({ mcpServers: { playwright: server } }, null, 2))
+  return s.env === 'wsl' ? toWslPath(f) : f
+}
+
+let browserWarm = false
+export const browserReady = (): boolean => browserWarm
+
+/** Baixa o Playwright MCP uma vez (npx com cache). Devolve o erro, ou "" se deu certo. */
+export function prepareBrowser(): Promise<string> {
+  if (browserWarm) return Promise.resolve('')
+  return new Promise((resolve) => {
+    const [cmd, args] = isWin ? ['cmd.exe', ['/c', 'npx', '-y', PLAYWRIGHT_MCP, '--help']] : ['npx', ['-y', PLAYWRIGHT_MCP, '--help']]
+    execFile(cmd, args as string[], { timeout: 5 * 60_000, windowsHide: true }, (err, _out, stderr) => {
+      if (err) {
+        const why = String(stderr ?? '').trim().slice(-200) || err.message
+        return resolve(/not recognized|não é reconhecido|ENOENT/i.test(why) ? 'o Node.js (npx) não está instalado no computador' : why)
+      }
+      browserWarm = true
+      resolve('')
+    })
   })
 }
 
-function claudeArgs(s: CodeSession): string[] {
+/** Comandos liberados nesta conversa: os dos Ajustes + os liberados por voz + o navegador. */
+function allowedRules(s: CodeSession): string[] {
+  return [...getSettings().codeAllowedCommands, ...(s.extraAllowed ?? []), ...(s.kind === 'browser' ? ['mcp__playwright'] : [])].filter((r) =>
+    ALLOW_RE.test(r)
+  )
+}
+
+function claudeArgs(s: CodeSession, origin: 'app' | 'voz'): string[] {
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--model', s.model, '--permission-mode', s.permission]
   if (s.claudeSessionId && SID_RE.test(s.claudeSessionId)) args.push('--resume', s.claudeSessionId)
-  args.push('--append-system-prompt', s.kind === 'browser' ? `${VOICE_HINT} ${BROWSER_HINT}` : VOICE_HINT)
-  if (s.kind === 'browser') args.push('--mcp-config', browserMcpConfig())
+  const hint = [origin === 'voz' ? VOICE_LINE : '', VOICE_HINT, s.kind === 'browser' ? BROWSER_HINT : ''].filter(Boolean).join(' ')
+  args.push('--append-system-prompt', hint)
+  if (s.kind === 'browser') args.push('--mcp-config', browserMcpConfig(s))
   if (s.permission === 'acceptEdits') {
-    const allowed = [
-      ...getSettings().codeAllowedCommands,
-      ...(s.extraAllowed ?? []),
-      ...(s.kind === 'browser' ? ['mcp__playwright'] : [])
-    ].filter((r) => ALLOW_RE.test(r))
+    const allowed = allowedRules(s)
     if (allowed.length) args.push('--allowedTools', ...allowed) // variádico: precisa ser o último
   }
   return args
 }
 
 /** Regra do --allowedTools: "Ferramenta" ou "Ferramenta(padrão)". Vai como argumento, sem shell no meio. */
-const ALLOW_RE = /^[\w-]+(\([^()\r\n]{1,200}\))?$/
+const ALLOW_RE = /^[\w-]+(\([^()\r\n'"`;&|$<>\\]{1,200}\))?$/
 
 /** Negação do Claude -> regra para liberar depois ("Bash(npm install:*)", "WebFetch"). */
 function denialRule(d: { tool_name?: string; tool_input?: Record<string, unknown> }): string | null {
@@ -289,7 +317,8 @@ function denialRule(d: { tool_name?: string; tool_input?: Record<string, unknown
 }
 
 /** Mensagens de limite/login que às vezes chegam como resultado "normal". */
-const ACCOUNT_RE = /usage limit|limit reached|rate.?limit|invalid api key|please run \/login|not logged in|authentication_error|credit balance/i
+const ACCOUNT_RE =
+  /claude ai usage limit reached|usage limit reached|you've hit your (usage )?limit|invalid api key|please run \/login|oauth token (has )?expired|credit balance is too low|authentication_error/i
 
 const STALL_MS = 15 * 60_000
 const lastEvent = new Map<string, number>()
@@ -324,14 +353,14 @@ export async function sendCode(id: string, prompt: string, origin: 'app' | 'voz'
     // O cd é feito aqui porque o --cd, com pasta inexistente, só avisa e roda em "/".
     args = [
       '-d', s.distro, '--exec', 'bash', '-lc', `cd -- "$1" 2>/dev/null || exit ${DIR_MISSING_EXIT}; shift; exec claude "$@"`,
-      'jasmim', toWslPath(s.dir), ...claudeArgs(s)
+      'jasmim', toWslPath(s.dir), ...claudeArgs(s, origin)
     ]
   } else {
     const exe = await findClaude()
     if (!exe) return { text: '', error: 'Claude Code não encontrado no Windows.' }
     if (!fs.existsSync(s.dir)) return { text: '', error: `Pasta não encontrada: ${s.dir}` }
     cmd = exe
-    args = claudeArgs(s)
+    args = claudeArgs(s, origin)
     cwd = realDir(s.dir)
   }
 
@@ -426,9 +455,9 @@ export async function sendCode(id: string, prompt: string, origin: 'app' | 'voz'
         return
       }
       const next = s.queue?.shift()
-      if (next !== undefined) {
+      if (next) {
         changed(id)
-        setTimeout(() => sendCode(id, next, origin), 300)
+        setTimeout(() => sendCode(id, next.prompt, next.origin), 300)
       }
     })
     p.stdin?.end(text)
@@ -448,11 +477,11 @@ export function sendOrQueue(id: string, prompt: string, origin: 'app' | 'voz', m
   }
   s.queue = [...(s.queue ?? [])]
   if (mode === 'interromper') {
-    s.queue.unshift(prompt)
+    s.queue.unshift({ prompt, origin })
     interrupting.add(id)
     stopCode(id)
   } else {
-    s.queue.push(prompt)
+    s.queue.push({ prompt, origin })
   }
   changed(id)
   return mode === 'interromper' ? 'interrompendo' : 'na fila'
@@ -477,6 +506,7 @@ export function allowBlocked(id: string): string[] {
   const rules = s.blocked
   s.extraAllowed = [...new Set([...(s.extraAllowed ?? []), ...rules])]
   s.blocked = undefined
+  s.pending = undefined
   changed(id)
   return rules
 }
@@ -522,6 +552,14 @@ export async function openCodeTerminal(id: string): Promise<{ error?: string }> 
   if (!(await codeEnvs()).terminal) return { error: 'Windows Terminal não encontrado (instale pela Microsoft Store).' }
   const claudeFlags = ['--model', s.model, '--permission-mode', s.permission]
   if (s.claudeSessionId && SID_RE.test(s.claudeSessionId)) claudeFlags.unshift('--resume', s.claudeSessionId)
+  // caminho do MCP: sem aspas, espaços nem ";" (iria quebrar o comando do bash/wt); se tiver, abre sem o navegador
+  if (s.kind === 'browser') {
+    const cfg = browserMcpConfig(s)
+    if (/^[\w:\\/.~-]+$/.test(cfg)) claudeFlags.push('--mcp-config', cfg)
+  }
+  // as regras já passaram pelo ALLOW_RE (sem aspas nem ; & | $): vão entre aspas simples por causa dos espaços
+  const rules = s.permission === 'acceptEdits' ? allowedRules(s) : []
+  if (rules.length) claudeFlags.push('--allowedTools', ...(s.env === 'wsl' ? rules.map((r) => `'${r}'`) : rules))
   let args: string[]
   if (s.env === 'wsl') {
     // valores já validados (uuid, modelo, modo), seguros dentro do comando do bash.

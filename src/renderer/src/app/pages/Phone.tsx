@@ -34,6 +34,26 @@ export function Phone({ state }: PageProps): JSX.Element {
         </label>
       </div>
 
+      {s.companionEnabled && (
+        <div className="panel wake-panel">
+          <div className="grow">
+            <strong>Comandos de computador pelo celular</strong>
+            <p className="muted small">
+              Deixa o celular abrir terminais, digitar comandos, acessar servidores SSH, automatizar o navegador e liberar
+              permissões do Claude. Desligado, isso só funciona falando com o PC. Ligue só se a sua rede for confiável.
+            </p>
+          </div>
+          <label className="toggle">
+            <input
+              type="checkbox"
+              checked={!!s.companionPowerTools}
+              onChange={(e) => window.jasmim.saveSettings({ companionPowerTools: e.target.checked })}
+            />
+            <span className="switch" />
+          </label>
+        </div>
+      )}
+
       {s.companionEnabled && state.companionError && <p className="error">{state.companionError}</p>}
 
       {s.companionEnabled && c && (

@@ -39,6 +39,8 @@ export interface Settings {
   codeProjectsDir: string
   /** Onde a voz cria projetos novos no WSL (aceita ~). */
   codeProjectsDirWsl: string
+  /** Pelo celular também: terminal, SSH, navegador e mudança de permissões (desligado por padrão). */
+  companionPowerTools: boolean
 }
 
 export type UpdateStatus = 'dev' | 'idle' | 'checking' | 'latest' | 'downloading' | 'ready' | 'error'
@@ -136,8 +138,8 @@ export interface CodeSession {
   running: boolean
   /** O Claude terminou esperando uma resposta do usuário: a pergunta resumida. Some no próximo pedido. */
   pending?: string
-  /** Pedidos que esperam o atual terminar ("quando terminar, roda os testes"). */
-  queue?: string[]
+  /** Pedidos que esperam o atual terminar ("quando terminar, roda os testes"), com quem pediu. */
+  queue?: { prompt: string; origin: 'app' | 'voz' }[]
   /** Ferramentas/comandos negados na última tarefa (modo "Editar arquivos" não pode perguntar). */
   blocked?: string[]
   /** Liberados só nesta conversa (formato --allowedTools), ex.: depois de "pode liberar". */
