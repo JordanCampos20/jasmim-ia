@@ -28,6 +28,15 @@ export function Code(_props: PageProps): JSX.Element {
     window.jasmim.codeEnvs().then(setEnvs)
     return window.jasmim.onCodeUpdate(refresh)
   }, [refresh])
+  useEffect(
+    () =>
+      window.jasmim.onCodeSelect((id) => {
+        setCreating(false)
+        setSelected(id)
+        refresh()
+      }),
+    [refresh]
+  )
   useEffect(() => {
     if (!selected && list.length && !creating) setSelected(list[0].id)
   }, [list, selected, creating])
@@ -55,7 +64,10 @@ export function Code(_props: PageProps): JSX.Element {
               setSelected(s.id)
             }}
           >
-            <span className={`code-dot ${s.running ? 'code-dot-run' : ''}`} />
+            <span
+              className={`code-dot ${s.running ? 'code-dot-run' : s.pending ? 'code-dot-pending' : ''}`}
+              title={s.running ? 'Trabalhando' : s.pending ? `Pendente: ${s.pending}` : undefined}
+            />
             <span className="code-item-main">
               <strong>{s.title}</strong>
               <span>

@@ -31,6 +31,9 @@ export const DEFAULT_SETTINGS: Settings = {
   voiceName: 'pt-BR-FranciscaNeural',
   voiceRate: 8,
   autoUpdate: true,
+  conversationMode: 'perguntas',
+  codeProjectsDir: '',
+  codeProjectsDirWsl: '~/projetos',
   codeAllowedCommands: [
     'Bash(npm test:*)',
     'Bash(npm run:*)',

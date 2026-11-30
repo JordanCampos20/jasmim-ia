@@ -1,7 +1,7 @@
 export type ProviderId = 'groq' | 'gemini' | 'openai' | 'ollama' | 'claude'
 export type BrainMode = 'auto' | 'manual' | 'local'
 export type MemoryCategory = 'pessoal' | 'trabalho' | 'saude' | 'gostos' | 'rotina' | 'outros'
-export type Page = 'inicio' | 'conversa' | 'codigo' | 'cerebro' | 'memoria' | 'lembretes' | 'celular' | 'config'
+export type Page = 'inicio' | 'conversa' | 'codigo' | 'terminal' | 'cerebro' | 'memoria' | 'lembretes' | 'celular' | 'config'
 export type MediaAction = 'toggle' | 'next' | 'prev' | 'play' | 'pause'
 
 export interface Settings {
@@ -30,6 +30,15 @@ export interface Settings {
   codeAllowedCommands: string[]
   /** Procura e baixa atualizações do GitHub sozinho. */
   autoUpdate: boolean
+  /**
+   * Modo conversa: depois de responder por voz, volta a ouvir sozinha (sem precisar do "Ei, Jasmim").
+   * perguntas = só quando ela pergunta algo; sempre = depois de toda resposta falada.
+   */
+  conversationMode: 'nunca' | 'perguntas' | 'sempre'
+  /** Onde a voz cria projetos novos no Windows (vazio = <pasta do usuário>\Projetos). */
+  codeProjectsDir: string
+  /** Onde a voz cria projetos novos no WSL (aceita ~). */
+  codeProjectsDirWsl: string
 }
 
 export type UpdateStatus = 'dev' | 'idle' | 'checking' | 'latest' | 'downloading' | 'ready' | 'error'
@@ -125,8 +134,39 @@ export interface CodeSession {
   claudeSessionId?: string
   messages: CodeMsg[]
   running: boolean
+  /** O Claude terminou esperando uma resposta do usuário: a pergunta resumida. Some no próximo pedido. */
+  pending?: string
+  /** Pedidos que esperam o atual terminar ("quando terminar, roda os testes"). */
+  queue?: string[]
+  /** Ferramentas/comandos negados na última tarefa (modo "Editar arquivos" não pode perguntar). */
+  blocked?: string[]
+  /** Liberados só nesta conversa (formato --allowedTools), ex.: depois de "pode liberar". */
+  extraAllowed?: string[]
+  /** browser = automações no navegador (Claude + Playwright). */
+  kind?: 'code' | 'browser'
   createdAt: number
   updatedAt: number
+}
+
+// ---------- Terminais (controlados por voz) ----------
+export type TerminalKind = 'windows' | 'wsl' | 'ssh'
+
+export interface TerminalInfo {
+  id: string
+  title: string
+  kind: TerminalKind
+  /** distro (wsl) ou host (ssh) */
+  target?: string
+  alive: boolean
+  createdAt: number
+}
+
+export interface NewTerminal {
+  kind: TerminalKind
+  distro?: string
+  host?: string
+  cwd?: string
+  title?: string
 }
 
 export interface CodeEnvInfo {
@@ -230,13 +270,27 @@ export interface JasmimApi {
   claudeSyncWsl(distro: string): Promise<ClaudeSyncReport>
   pickFolder(): Promise<string | null>
   onCodeUpdate(cb: (id: string) => void): () => void
+  // terminais
+  termList(): Promise<TerminalInfo[]>
+  termCreate(t: NewTerminal): Promise<TerminalInfo>
+  /** Texto já digitado até agora (para redesenhar ao abrir a tela). */
+  termBuffer(id: string): Promise<string>
+  termWrite(id: string, data: string): void
+  termResize(id: string, cols: number, rows: number): void
+  termClose(id: string): void
+  sshHosts(): Promise<string[]>
+  onTermData(cb: (id: string, data: string) => void): () => void
+  /** Lista mudou (terminal aberto, fechado ou terminou). id = terminal para focar, se houver. */
+  onTermChange(cb: (focusId?: string) => void): () => void
   listen(): void
   openApp(page?: Page): void
   setBarSize(width: number, height: number, visible: boolean): void
   onDataChanged(cb: () => void): () => void
   onNavigate(cb: (page: Page) => void): () => void
   onBarToggle(cb: () => void): () => void
-  onBarAnnounce(cb: (text: string) => void): () => void
+  onBarAnnounce(cb: (text: string, expectReply?: boolean) => void): () => void
+  /** O processo principal pede para a tela Código mostrar uma conversa (ex.: criada por voz). */
+  onCodeSelect(cb: (id: string) => void): () => void
   /** Barra: o PC pede para transcrever offline um áudio vindo do celular. */
   onTranscribeRequest(cb: (audio: ArrayBuffer, mime: string) => Promise<{ text: string; error?: string }>): () => void
 }

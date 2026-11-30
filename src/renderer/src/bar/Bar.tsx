@@ -30,6 +30,9 @@ function ding(): void {
 
 type Phase = 'idle' | 'panel' | 'listening' | 'transcribing' | 'thinking' | 'answer' | 'error'
 
+/** A fala termina com uma pergunta? (aí, no modo conversa, ela já volta a ouvir) */
+const isQuestion = (text: string): boolean => /\?\s*["”')\]]*\s*$/.test(text.trim())
+
 const BARS = 9
 const prettyKey = (k: string): string => k.replace('Control', 'Ctrl').replace('CommandOrControl', 'Ctrl').replace(/\+/g, ' + ')
 
@@ -50,6 +53,12 @@ export function Bar(): JSX.Element {
   const phaseRef = useRef<Phase>('idle')
   const hideTimer = useRef<number>()
   const boxRef = useRef<HTMLDivElement>(null)
+  // Modo conversa: escuta de novo sem "Ei, Jasmim" depois que ela fala.
+  const startRef = useRef<(follow?: boolean) => void>(() => {})
+  const [following, setFollowing] = useState(false)
+  const followRef = useRef(false)
+  // Avisos (ex.: "projeto X pronto") que chegam enquanto você fala ou ela responde: saem na vez deles.
+  const queue = useRef<{ text: string; expectReply: boolean }[]>([])
 
   phaseRef.current = phase
 
@@ -92,14 +101,26 @@ export function Bar(): JSX.Element {
     }, delay)
   }, [])
 
+  /**
+   * Mostra e fala a resposta. Com o modo conversa, quando ela termina de falar já começa a ouvir de novo
+   * (só se a fala for uma pergunta, ou sempre, conforme o ajuste). Respostas a pedidos digitados não entram.
+   */
   const showAnswer = useCallback(
-    (text: string, c?: Card) => {
+    (text: string, c?: Card, opts: { voice?: boolean; expectReply?: boolean } = {}) => {
       setReply(text)
       setCard(c)
       setPhase('answer')
       window.clearTimeout(hideTimer.current)
-      const linger = c ? 7000 : 2500
-      if (settings?.speak) speak(text, settings.voiceEngine, () => collapse(linger))
+      const mode = settings?.conversationMode ?? 'perguntas'
+      const follow =
+        mode !== 'nunca' && !c && (opts.voice || opts.expectReply !== undefined) &&
+        (mode === 'sempre' || !!opts.expectReply || isQuestion(text))
+      const after = (): void => {
+        if (follow) startRef.current(true)
+        else collapse(c ? 7000 : 2500)
+      }
+      if (settings?.speak) speak(text, settings.voiceEngine, after)
+      else if (follow) hideTimer.current = window.setTimeout(after, Math.min(6000, 1500 + text.length * 30))
       else collapse(Math.min(14000, 3500 + text.length * 45) + (c ? 4000 : 0))
     },
     [settings, collapse]
@@ -107,6 +128,8 @@ export function Bar(): JSX.Element {
 
   const fail = useCallback(
     (msg: string) => {
+      // Na escuta automática, silêncio ou barulho só encerra a conversa, sem mensagem de erro.
+      if (followRef.current && (msg === 'Não ouvi nada.' || msg.startsWith('Não entendi'))) return collapse(0)
       setReply(msg)
       setPhase('error')
       collapse(6000)
@@ -133,18 +156,20 @@ export function Bar(): JSX.Element {
       setPhase('thinking')
       const r = await window.jasmim.ask(t.text, 'voz')
       if (r.error) return fail(r.error)
-      showAnswer(r.reply, r.card)
+      showAnswer(r.reply, r.card, { voice: true })
     },
     [fail, showAnswer]
   )
 
-  const start = useCallback(async () => {
+  const start = useCallback(async (follow = false) => {
     window.clearTimeout(hideTimer.current)
     window.clearTimeout(hoverTimer.current)
     stopSpeaking()
     window.jasmim.setBarFocusable(false)
+    followRef.current = follow
+    setFollowing(follow)
     setTranscript('')
-    setReply('')
+    if (!follow) setReply('') // na escuta automática a pergunta dela fica visível
     setCard(undefined)
     setPhase('listening')
     ding()
@@ -163,6 +188,7 @@ export function Bar(): JSX.Element {
       fail('Sem acesso ao microfone.')
     }
   }, [collapse, fail, handleAudio])
+  startRef.current = start
 
   const toggle = useCallback(() => {
     const p = phaseRef.current
@@ -171,7 +197,21 @@ export function Bar(): JSX.Element {
   }, [start])
 
   useEffect(() => window.jasmim.onBarToggle(toggle), [toggle])
-  useEffect(() => window.jasmim.onBarAnnounce((text) => showAnswer(text)), [showAnswer])
+  useEffect(
+    () =>
+      window.jasmim.onBarAnnounce((text, expectReply) => {
+        const p = phaseRef.current
+        if (p === 'idle' || p === 'panel' || p === 'error') showAnswer(text, undefined, { expectReply: !!expectReply })
+        else queue.current.push({ text, expectReply: !!expectReply })
+      }),
+    [showAnswer]
+  )
+  // Ficou livre: fala o próximo aviso da fila.
+  useEffect(() => {
+    if (phase !== 'idle' && phase !== 'panel') return
+    const next = queue.current.shift()
+    if (next) showAnswer(next.text, undefined, { expectReply: next.expectReply })
+  }, [phase, showAnswer])
 
   // Áudio do celular sem chave Groq: transcreve aqui com o modelo offline.
   useEffect(
@@ -190,8 +230,6 @@ export function Bar(): JSX.Element {
 
   // Wake word: liga/desliga conforme o ajuste e o nome da assistente.
   const assistantName = settings?.assistantName ?? ''
-  const startRef = useRef(start)
-  startRef.current = start
   useEffect(() => {
     if (!wake.on || !assistantName) {
       stopWake()
@@ -263,7 +301,7 @@ export function Bar(): JSX.Element {
         {phase === 'idle' && (
           <button
             className="pill-idle"
-            onClick={start}
+            onClick={() => start()}
             onMouseEnter={openPanel}
             onMouseLeave={() => window.clearTimeout(hoverTimer.current)}
             title={wakeError ? `Wake word com erro: ${wakeError}` : undefined}
@@ -277,11 +315,13 @@ export function Bar(): JSX.Element {
 
         {phase === 'panel' && (
           <div onMouseEnter={() => window.clearTimeout(hoverTimer.current)} onMouseLeave={leavePanel}>
-            <BarPanel state={app} wakeOn={wake.on && !wakeError} onMic={start} onOpen={openApp} onBusy={onBusy} />
+            <BarPanel state={app} wakeOn={wake.on && !wakeError} onMic={() => start()} onOpen={openApp} onBusy={onBusy} />
           </div>
         )}
 
         {phase === 'listening' && (
+          <div className={following && reply ? 'pill-listen' : undefined}>
+          {following && reply && <div className="pill-said">{reply}</div>}
           <div className="pill-row">
             <span className="orb orb-live" />
             <div className="wave">
@@ -289,10 +329,11 @@ export function Bar(): JSX.Element {
                 <span key={i} style={{ transform: `scaleY(${0.15 + l * 0.85})` }} />
               ))}
             </div>
-            <span className="pill-label">Ouvindo…</span>
+            <span className="pill-label">{following ? 'Pode responder…' : 'Ouvindo…'}</span>
             <button className="pill-x" onClick={() => recRef.current?.cancel()} aria-label="Cancelar">
               ×
             </button>
+          </div>
           </div>
         )}
 

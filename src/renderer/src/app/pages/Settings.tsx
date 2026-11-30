@@ -112,6 +112,28 @@ export function SettingsPage({ state }: PageProps): JSX.Element {
         </div>
       </div>
 
+      <h4 className="section-label">Projetos novos por voz</h4>
+      <div className="panel form-grid">
+        <label>
+          Pasta de projetos no WSL
+          <input
+            defaultValue={s.codeProjectsDirWsl ?? '~/projetos'}
+            placeholder="~/projetos"
+            onBlur={(e) => save({ codeProjectsDirWsl: e.target.value.trim() })}
+          />
+          <span className="muted small">“Cria uma pasta loja no WSL” vira ~/projetos/loja.</span>
+        </label>
+        <label>
+          Pasta de projetos no Windows
+          <input
+            defaultValue={s.codeProjectsDir ?? ''}
+            placeholder="Projetos, na sua pasta de usuário"
+            onBlur={(e) => save({ codeProjectsDir: e.target.value.trim() })}
+          />
+          <span className="muted small">Vazio usa a pasta Projetos dentro da sua pasta de usuário.</span>
+        </label>
+      </div>
+
       <h4 className="section-label">Programação (fora do WSL)</h4>
       <div className="panel">
         <p className="muted small" style={{ marginBottom: 8 }}>
@@ -173,6 +195,25 @@ export function SettingsPage({ state }: PageProps): JSX.Element {
             {state.wakeStatus === 'baixando' ? 'Baixando modelo…' : 'Baixar e ativar'}
           </button>
         )}
+      </div>
+
+      <h4 className="section-label">Modo conversa</h4>
+      <div className="panel form-grid">
+        <label>
+          Depois de responder por voz
+          <select
+            value={s.conversationMode ?? 'perguntas'}
+            onChange={(e) => save({ conversationMode: e.target.value as Settings['conversationMode'] })}
+          >
+            <option value="perguntas">Ouvir de novo quando ela fizer uma pergunta</option>
+            <option value="sempre">Ouvir de novo sempre (conversa contínua)</option>
+            <option value="nunca">Não ouvir (precisa chamar de novo)</option>
+          </select>
+          <span className="muted small">
+            Ela volta a ouvir sozinha, sem o “Ei, {s.assistantName}”. Vale também para os avisos dos projetos de código: se o
+            Claude parar com uma dúvida, ela pergunta e você só responde. Se ficar em silêncio, a conversa encerra.
+          </span>
+        </label>
       </div>
     </div>
   )

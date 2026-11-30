@@ -170,6 +170,20 @@ Na tela **Código** você cria conversas de programação ligadas a uma pasta de
 - **Abrir arquivos do projeto:** "abre o index.html da tela de login" acha o arquivo na pasta do projeto (inclusive dentro do WSL) e abre no navegador. Scripts e executáveis nunca rodam: só aparecem no Explorer.
 - **Levar o Claude do Windows para o WSL:** em **Ajustes → Claude no WSL**, copia o `CLAUDE.md`, as skills, os agentes, os comandos e as memórias dos projetos, e instala os mesmos plugins no Claude do WSL.
 
+### Programar conversando
+
+- **Modo conversa:** quando ela pergunta algo, já volta a ouvir, sem precisar do "Ei, Jasmim" (Ajustes → Modo conversa).
+- **Pendências:** se o Claude parar com uma dúvida, um comando bloqueado por permissão ou um plano esperando aprovação, ela avisa ("o projeto loja está pendente: SQLite ou Postgres?") e você só responde.
+- **Projeto novo por voz:** "cria uma pasta loja no WSL, clona o repositório loja-api e vamos criar a tela de login". A pasta padrão fica em Ajustes → Projetos novos por voz.
+- **Fila e interrupção:** "quando terminar, roda os testes" entra na fila; "para e faz isso primeiro" interrompe; "para o Claude" cancela.
+- **Ajustes por voz:** "usa o Opus", "só planeja", "pode editar", "libera o npm install", "lê o que ele respondeu".
+
+### Terminal, SSH e navegador por voz
+
+- **Terminal:** "abre um terminal no WSL" e depois "digita git status e envia" ou "aperta control C". A tela **Terminal** mostra tudo e também aceita o teclado. Comandos perigosos (`rm -rf`, `sudo`, `git push --force`…) só são digitados depois de você confirmar.
+- **SSH:** "acessa o servidor produção" usa os hosts do seu `~/.ssh/config`. Prefira chaves: senha falada passa pela transcrição.
+- **Navegador:** "entra no site X e baixa a segunda via" abre um Microsoft Edge controlado pelo Claude com o [Playwright MCP](https://github.com/microsoft/playwright-mcp), num perfil próprio que guarda os logins. Ele para e pergunta antes de login, pagamento ou envio de dados. Precisa do Node.js no Windows.
+
 ## 📱 App no celular
 
 O PC serve uma página (PWA) por HTTPS na rede local. O QR Code leva um **token secreto**, e toda chamada à API exige esse token.
