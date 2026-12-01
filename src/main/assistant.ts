@@ -1,10 +1,12 @@
-import type { AskResult, Card, ChatMsg, ProviderId, Settings, TestResult } from '../shared/types'
-import { getHistory, getKey, getMemories, getSettings, hasKey, newId, pushHistory } from './store'
+import type { AskResult, Card, ChatMsg, ProviderId, Settings, TestResult, TranscribeResult } from '../shared/types'
+import { contextHistory, getKey, getMemories, getSettings, hasKey, newContext, newId, pushHistory } from './store'
 import { claudeAvailableSync, runClaude } from './claude'
 import { askClaude } from './claude-brain'
 import { listCode } from './code'
 import { listTerminals, sshHosts } from './terminal'
-import { TOOL_DEFS, beginTurn, runTool, toolsFor, type ToolOrigin } from './tools'
+import { beginTurn, runTool, type ToolOrigin } from './tools'
+import { isMetaTool, pickTools, rememberGroups, type ToolGroup } from './tool-groups'
+import { ProviderError, clearCooldown, coolDown, cooldownLeft, coolingDown, httpError, pauseFor, secs, sleep } from './limits'
 
 export const PROVIDERS: Record<ProviderId, { label: string; base: (s: Settings) => string }> = {
   groq: { label: 'Groq', base: () => 'https://api.groq.com/openai/v1' },
@@ -17,24 +19,26 @@ export const PROVIDERS: Record<ProviderId, { label: string; base: (s: Settings) 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Msg = Record<string, any>
 
+/** Ordem em que os cérebros são tentados na conversa. */
 export function brainChain(): ProviderId[] {
   const s = getSettings()
   if (s.brainMode === 'local') return ['ollama']
   if (s.brainMode === 'manual') {
     if (s.provider === 'claude') return claudeAvailableSync() ? ['claude'] : []
+    if (s.provider === 'ollama') return ['ollama']
     return hasKey(s.provider) ? [s.provider] : []
   }
-  const cloud = (['groq', 'gemini', 'openai'] as ProviderId[]).filter(hasKey)
-  // Sem nenhuma chave, mas com o Claude Code instalado: usa ele.
-  return cloud.length ? cloud : claudeAvailableSync() ? ['claude'] : []
+  const chain = (['groq', 'gemini', 'openai'] as ProviderId[]).filter(hasKey)
+  if (s.autoUseOllama) chain.push('ollama')
+  // Claude Code: última reserva (ou o único cérebro, se não há chave nenhuma).
+  if (claudeAvailableSync() && (s.autoUseClaude || !chain.length)) chain.push('claude')
+  return chain
 }
 
-export const voiceReady = (): boolean => hasKey('groq') || hasKey('openai')
-
-async function chatOnce(pid: ProviderId, messages: Msg[], withTools: boolean | unknown[]): Promise<Msg> {
+async function chatOnce(pid: ProviderId, messages: Msg[], tools: unknown[] | false): Promise<Msg> {
   const s = getSettings()
   const key = pid === 'ollama' ? 'ollama' : getKey(pid)
-  if (!key) throw new Error(`${PROVIDERS[pid].label}: sem chave`)
+  if (!key) throw new ProviderError(`${PROVIDERS[pid].label}: sem chave`)
   const res = await fetch(`${PROVIDERS[pid].base(s)}/chat/completions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
@@ -42,47 +46,112 @@ async function chatOnce(pid: ProviderId, messages: Msg[], withTools: boolean | u
       model: s.models[pid],
       messages,
       temperature: 0.4,
-      ...(withTools ? { tools: Array.isArray(withTools) ? withTools : TOOL_DEFS, tool_choice: 'auto' } : {})
+      ...(tools && tools.length ? { tools, tool_choice: 'auto' } : {})
     }),
-    signal: AbortSignal.timeout(30_000)
+    // modelo local carregando do disco pode levar bem mais que um da nuvem
+    signal: AbortSignal.timeout(pid === 'ollama' ? 90_000 : 30_000)
   })
-  if (!res.ok) throw new Error(`${PROVIDERS[pid].label} ${res.status}: ${(await res.text()).slice(0, 180)}`)
+  if (!res.ok) throw await httpError(PROVIDERS[pid].label, res)
   const json = await res.json()
   return json.choices[0].message
 }
 
-/** Tenta cada cérebro da cadeia; no modo automático pula para o próximo quando um falha ou bate o limite. */
-async function callBrain(messages: Msg[], withTools: boolean | unknown[] = true): Promise<{ msg: Msg; provider: ProviderId }> {
-  const chain = brainChain()
-  if (!chain.length) throw new Error('Nenhum cérebro configurado. Abra a tela Cérebro e cole uma chave (a da Groq é grátis).')
-  let last: Error | undefined
-  for (const pid of chain) {
-    try {
-      return { msg: await chatOnce(pid, messages, withTools), provider: pid }
-    } catch (e) {
-      last = e as Error
-    }
+/** Nenhum cérebro da cadeia (fora o Claude Code) conseguiu responder. */
+class BrainUnavailable extends Error {}
+
+function unavailableMessage(chain: ProviderId[], last?: Error): string {
+  const paused = chain.filter((p) => p !== 'claude' && coolingDown(p))
+  if (paused.length) {
+    const list = paused.map((p) => `${PROVIDERS[p].label} (volta em ${secs(cooldownLeft(p))} s)`).join(', ')
+    const tip = getSettings().brainMode === 'auto' && !getSettings().autoUseOllama ? ' Dá para usar o Ollama como reserva na tela Cérebro.' : ''
+    return `Bateu o limite de uso: ${list}.${tip}`
   }
-  throw last
+  return last?.message ?? 'Nenhum cérebro respondeu.'
 }
 
-function systemPrompt(): string {
+/**
+ * Tenta cada cérebro da cadeia, pulando os que estão pausados. Quem bate o limite (429) fica de fora pelo
+ * tempo que o serviço pediu. Se todos estão pausados por pouco tempo (até 8 s), espera e tenta de novo.
+ * O Claude Code não entra aqui (não fala o formato da API); quem chama decide usá-lo.
+ */
+async function callBrain(
+  messages: Msg[],
+  tools: unknown[] | false,
+  chain: ProviderId[] = brainChain()
+): Promise<{ msg: Msg; provider: ProviderId }> {
+  const api = chain.filter((p) => p !== 'claude')
+  if (!chain.length) throw new Error('Nenhum cérebro configurado. Abra a tela Cérebro e cole uma chave (a da Groq é grátis).')
+  let last: Error | undefined
+  const attempt = async (pid: ProviderId): Promise<Msg | undefined> => {
+    try {
+      return await chatOnce(pid, messages, tools)
+    } catch (e) {
+      last = e as Error
+      const ms = pauseFor(e, pid === 'ollama')
+      if (ms) coolDown(pid, PROVIDERS[pid].label, ms)
+      return undefined
+    }
+  }
+  for (const pid of api) {
+    if (coolingDown(pid)) continue
+    const msg = await attempt(pid)
+    if (msg) return { msg, provider: pid }
+  }
+  const soon = api.map((p) => ({ p, ms: cooldownLeft(p) })).filter((x) => x.ms > 0 && x.ms <= 8000).sort((a, b) => a.ms - b.ms)[0]
+  if (soon) {
+    await sleep(soon.ms + 150)
+    const msg = await attempt(soon.p)
+    if (msg) return { msg, provider: soon.p }
+  }
+  throw new BrainUnavailable(unavailableMessage(chain, last))
+}
+
+const MEMORY_BUDGET = 2500
+const HISTORY_BUDGET = 4000
+const MSG_MAX = 600
+
+function memoriesText(): string {
+  const out: string[] = []
+  let size = 0
+  for (const m of [...getMemories()].reverse()) {
+    const line = `- (${m.category}) ${m.text}`
+    if (size + line.length > MEMORY_BUDGET) break
+    out.unshift(line)
+    size += line.length
+  }
+  return out.join('\n')
+}
+
+/** Últimas mensagens do contexto atual, cortadas por tamanho (não por quantidade). */
+function recentHistory(max: number): { role: 'user' | 'assistant'; content: string }[] {
+  const out: { role: 'user' | 'assistant'; content: string }[] = []
+  let size = 0
+  for (const h of [...contextHistory()].reverse().slice(0, max)) {
+    const content = h.content.length > MSG_MAX ? `${h.content.slice(0, MSG_MAX)}…` : h.content
+    if (size + content.length > HISTORY_BUDGET) break
+    out.unshift({ role: h.role, content })
+    size += content.length
+  }
+  return out
+}
+
+function systemPrompt(groups: ToolGroup[]): string {
   const s = getSettings()
   const now = new Date().toLocaleString('pt-BR', { dateStyle: 'full', timeStyle: 'short' })
-  const mem = getMemories()
-    .slice(-60)
-    .map((m) => `- (${m.category}) ${m.text}`)
-    .join('\n')
+  const mem = memoriesText()
+  const has = (g: ToolGroup): boolean => groups.includes(g)
   return [
     `Você é ${s.assistantName}, assistente pessoal de voz de ${s.userName}, rodando no computador dele(a).`,
     'Responda sempre em português do Brasil, de forma curta e natural (1 a 2 frases), porque a resposta será falada em voz alta. Não use markdown, listas nem emojis.',
     'Use as ferramentas sempre que ajudarem. Quando o usuário contar algo pessoal duradouro (nomes, preferências, rotina, saúde, trabalho), salve com a ferramenta "lembrar" sem pedir permissão.',
     'Depois de usar uma ferramenta, confirme em poucas palavras o que fez. Para clima, comente só o essencial (o card visual mostra o resto).',
     `Agora: ${now}. Cidade padrão: ${s.city}.`,
-    codeProjects(),
-    terminalsAndBrowser(),
+    has('codigo') ? codeProjects() : '',
+    has('terminal') || has('navegador') ? terminalsAndBrowser() : '',
     mem ? `O que você sabe sobre o usuário:\n${mem}` : 'Você ainda não sabe nada sobre o usuário.'
-  ].join('\n\n')
+  ]
+    .filter(Boolean)
+    .join('\n\n')
 }
 
 /** Terminais por voz, SSH e automações no navegador. */
@@ -147,35 +216,73 @@ function dedupe(text: string): string {
   return m ? m[1] : t
 }
 
+const NEW_CONVERSATION =
+  /^(?:(?:ei|oi),?\s+\S+[,.]?\s+)?(?:vamos\s+)?(nova conversa|novo assunto|mud(a|ar) de assunto|outro assunto|come[cç]a(r)? (do zero|de novo)|zera(r)? (a )?conversa|limpa(r)? (o )?contexto|esquece (isso|tudo|o que (a gente|eu) (falou|falamos|disse|falei)))\b/i
+
+/** "Nova conversa", "muda de assunto": começa um contexto novo sem gastar uma chamada do cérebro. */
+export function isNewConversation(text: string): boolean {
+  const t = text.trim()
+  return t.length <= 80 && NEW_CONVERSATION.test(t)
+}
+
 export async function ask(text: string, source: 'voz' | 'texto', origin: ToolOrigin = 'local'): Promise<AskResult> {
   beginTurn(text)
-  if (brainChain()[0] === 'claude') return askClaude(text, source, systemPrompt(), origin)
-  const tools = toolsFor(origin)
+  if (isNewConversation(text)) {
+    newContext()
+    const reply = 'Beleza, conversa nova. Pode falar.'
+    pushHistory(
+      { id: newId(), role: 'user', content: text, at: Date.now(), source },
+      { id: newId(), role: 'assistant', content: reply, at: Date.now() }
+    )
+    return { reply }
+  }
+  const history = recentHistory(12)
+  const chain = brainChain()
+  if (chain[0] === 'claude') return askClaude(text, source, systemPrompt(['basico', 'codigo', 'terminal', 'navegador']), origin)
+
+  // Um projeto esperando resposta: a fala do usuário provavelmente é para ele.
+  const extra: ToolGroup[] = listCode().some((c) => c.pending) ? ['codigo'] : []
+  let picked = pickTools(text, origin, extra)
   const userMsg: ChatMsg = { id: newId(), role: 'user', content: text, at: Date.now(), source }
-  const messages: Msg[] = [
-    { role: 'system', content: systemPrompt() },
-    ...getHistory()
-      .slice(-12)
-      .map((h) => ({ role: h.role, content: h.content })),
-    { role: 'user', content: text }
-  ]
+  const messages: Msg[] = [{ role: 'system', content: systemPrompt(picked.groups) }, ...history, { role: 'user', content: text }]
   let card: Card | undefined
   let provider: ProviderId | undefined
   let reply = ''
+  const used: string[] = []
   try {
     for (let i = 0; i < 5; i++) {
-      const r = await callBrain(messages, tools)
+      let r: { msg: Msg; provider: ProviderId }
+      try {
+        r = await callBrain(messages, picked.tools, chain)
+      } catch (e) {
+        // Nenhuma ferramenta rodou ainda: dá para refazer o turno inteiro no Claude Code sem repetir ações.
+        if (e instanceof BrainUnavailable && !used.length && chain.includes('claude')) {
+          return askClaude(text, source, systemPrompt(['basico', 'codigo', 'terminal', 'navegador']), origin)
+        }
+        if (used.length) {
+          reply = card ? 'Aqui está.' : 'Feito, mas a IA bateu o limite antes de eu comentar o resultado.'
+          break
+        }
+        throw e
+      }
       provider = r.provider
       const calls = r.msg.tool_calls as Msg[] | undefined
       if (calls?.length) {
         messages.push({ role: 'assistant', content: r.msg.content ?? null, tool_calls: calls })
         for (const tc of calls) {
+          if (isMetaTool(tc.function.name)) {
+            picked = pickTools(text, origin, [], true)
+            messages[0] = { role: 'system', content: systemPrompt(picked.groups) }
+            messages.push({ role: 'tool', tool_call_id: tc.id, content: JSON.stringify({ ok: true, info: 'Todas as ferramentas liberadas.' }) })
+            continue
+          }
           let args: Record<string, unknown> = {}
           try {
             args = JSON.parse(tc.function.arguments || '{}')
           } catch {
             /* argumentos inválidos: segue com vazio */
           }
+          used.push(tc.function.name)
           const result = await runTool(tc.function.name, args, origin)
           if (result.card) card = result.card
           messages.push({ role: 'tool', tool_call_id: tc.id, content: JSON.stringify(result.data) })
@@ -190,6 +297,7 @@ export async function ask(text: string, source: 'voz' | 'texto', origin: ToolOri
   } catch (e) {
     return { reply: '', error: (e as Error).message }
   }
+  rememberGroups(used)
   pushHistory(userMsg, { id: newId(), role: 'assistant', content: reply, at: Date.now(), card })
   return { reply, card, provider: provider && PROVIDERS[provider].label }
 }
@@ -207,6 +315,20 @@ export interface SpeechSummary {
   pergunta?: string
 }
 
+/** Quem resume os relatos: o provedor escolhido primeiro, depois a cadeia da conversa. */
+function summaryChain(): ProviderId[] {
+  const s = getSettings()
+  const chat = brainChain().filter((p) => p !== 'claude')
+  if (s.summaryProvider === 'chat') return chat
+  const own = s.summaryProvider === 'ollama' || hasKey(s.summaryProvider) ? [s.summaryProvider] : []
+  return [...own, ...chat.filter((p) => p !== s.summaryProvider)]
+}
+
+/** Começo e fim do relato: o fim é onde fica a pergunta, o começo diz o que foi feito. */
+function clip(text: string, head = 1200, tail = 2400): string {
+  return text.length <= head + tail ? text : `${text.slice(0, head)}\n[…]\n${text.slice(-tail)}`
+}
+
 /**
  * Uma frase falada sobre o que o Claude fez. Se ele terminou perguntando algo,
  * a fala vira "projeto X está pendente: ...?" para o usuário só responder.
@@ -222,7 +344,8 @@ export async function summarizeForSpeech(text: string, project: string): Promise
     return { fala: `${project} pronto: ${first.slice(0, 220)}` }
   }
   if (!text.trim()) return { fala: `Terminei no ${project}.` }
-  if (brainChain()[0] === 'claude') return fallback()
+  const chain = summaryChain()
+  if (!chain.length) return fallback()
   try {
     const r = await callBrain(
       [
@@ -237,9 +360,10 @@ export async function summarizeForSpeech(text: string, project: string): Promise
             'Sem markdown, sem código, sem nomes de arquivo longos.'
           ].join(' ')
         },
-        { role: 'user', content: `Projeto: ${project}\n\nRelato do Claude:\n${text.slice(0, 6000)}` }
+        { role: 'user', content: `Projeto: ${project}\n\nRelato do Claude:\n${clip(text)}` }
       ],
-      false
+      false,
+      chain
     )
     const raw = String(r.msg.content ?? '')
     const j = JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1))
@@ -254,48 +378,88 @@ export async function summarizeForSpeech(text: string, project: string): Promise
 
 export async function testBrain(): Promise<TestResult> {
   const t = Date.now()
+  // "Testar" depois de abrir o Ollama: não espera a pausa de quando ele estava fechado.
+  clearCooldown('ollama')
   try {
-    if (brainChain()[0] === 'claude') {
+    const chain = brainChain()
+    if (chain[0] === 'claude') {
       const reply = await runClaude('Responda curto.', 'Responda apenas: tudo certo!', getSettings().models.claude)
       return { ok: true, provider: PROVIDERS.claude.label, ms: Date.now() - t, reply }
     }
-    const r = await callBrain([{ role: 'user', content: 'Responda apenas: tudo certo!' }], false)
+    const r = await callBrain([{ role: 'user', content: 'Responda apenas: tudo certo!' }], false, chain)
     return { ok: true, provider: PROVIDERS[r.provider].label, ms: Date.now() - t, reply: String(r.msg.content ?? '') }
   } catch (e) {
     return { ok: false, error: (e as Error).message }
   }
 }
 
+// ---------- Transcrição ----------
+
+type SttTarget = 'groq' | 'openai' | 'whisper-local'
+const STT_LABEL: Record<SttTarget, string> = { groq: 'Groq (voz)', openai: 'OpenAI (voz)', 'whisper-local': 'Whisper local' }
+
+/** Ordem dos serviços de transcrição (sem contar o modelo offline da barra, que é a última reserva). */
+export function sttChain(): SttTarget[] {
+  const s = getSettings()
+  const ok: Record<SttTarget, boolean> = { groq: hasKey('groq'), openai: hasKey('openai'), 'whisper-local': !!s.whisperUrl.trim() }
+  if (s.sttProvider === 'offline') return []
+  if (s.sttProvider !== 'auto') return ok[s.sttProvider] ? [s.sttProvider] : []
+  return (['groq', 'openai', 'whisper-local'] as SttTarget[]).filter((p) => ok[p])
+}
+
+export const voiceReady = (): boolean => sttChain().length > 0
+
 // Frases que o Whisper inventa quando o áudio é quase silêncio.
 const HALLUCINATIONS = [/legendas? pela comunidade/i, /amara\.org/i, /^obrigad[oa]\.?$/i, /inscreva-se/i, /^\.+$/]
 
-export async function transcribe(audio: ArrayBuffer, mime: string): Promise<{ text: string; error?: string }> {
-  const pid: ProviderId | null = hasKey('groq') ? 'groq' : hasKey('openai') ? 'openai' : null
-  if (!pid) return { text: '', error: 'Para usar a voz, cole uma chave da Groq (grátis) na tela Cérebro.' }
+async function transcribeWith(target: SttTarget, audio: ArrayBuffer, mime: string): Promise<string> {
   const s = getSettings()
   const form = new FormData()
   // O Whisper decide o formato pela extensão: o iPhone grava em mp4/aac, o Android em webm/opus.
   const ext = mime.includes('mp4') || mime.includes('m4a') || mime.includes('aac') ? 'm4a'
     : mime.includes('ogg') ? 'ogg' : mime.includes('wav') ? 'wav' : mime.includes('mpeg') ? 'mp3' : 'webm'
   form.append('file', new Blob([audio], { type: mime }), `audio.${ext}`)
-  form.append('model', pid === 'groq' ? 'whisper-large-v3-turbo' : 'whisper-1')
+  form.append('model', target === 'groq' ? 'whisper-large-v3-turbo' : target === 'openai' ? 'whisper-1' : s.whisperModel || 'whisper-1')
   form.append('language', 'pt')
   // o Whisper acerta mais os nomes que já viu no prompt (curto: ele só usa ~200 tokens)
   const names = [...listCode().slice(0, 6).map((c) => c.title), ...listTerminals().map((t) => t.title), ...sshHosts().slice(0, 5)]
   const vocab = names.length ? ` Projetos: ${[...new Set(names)].join(', ')}.` : ''
   form.append('prompt', `Ei, ${s.assistantName}.${vocab} Claude, commit, push, pull request, WSL, terminal, npm, git.`.slice(0, 600))
-  try {
-    const res = await fetch(`${PROVIDERS[pid].base(s)}/audio/transcriptions`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${getKey(pid)}` },
-      body: form,
-      signal: AbortSignal.timeout(30_000)
-    })
-    if (!res.ok) throw new Error(`Transcrição ${res.status}: ${(await res.text()).slice(0, 160)}`)
-    const text = String((await res.json()).text ?? '').trim()
-    if (HALLUCINATIONS.some((r) => r.test(text))) return { text: '' }
-    return { text }
-  } catch (e) {
-    return { text: '', error: (e as Error).message }
+  const base = target === 'whisper-local' ? s.whisperUrl.trim().replace(/\/$/, '') : PROVIDERS[target].base(s)
+  const key = target === 'whisper-local' ? 'local' : getKey(target)
+  const res = await fetch(`${base}/audio/transcriptions`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${key}` },
+    body: form,
+    // Whisper na CPU pode demorar mais que na nuvem
+    signal: AbortSignal.timeout(target === 'whisper-local' ? 60_000 : 30_000)
+  })
+  if (!res.ok) throw await httpError(`Transcrição ${STT_LABEL[target]}`, res)
+  return String((await res.json()).text ?? '').trim()
+}
+
+/** Tenta cada serviço de transcrição; se nenhum der, pede para a barra usar o modelo offline. */
+export async function transcribe(audio: ArrayBuffer, mime: string): Promise<TranscribeResult> {
+  const chain = sttChain()
+  if (!chain.length) {
+    return { text: '', useOffline: true, error: 'Para usar a voz, cole uma chave da Groq (grátis) na tela Cérebro ou baixe o modelo de voz offline em Ajustes.' }
   }
+  let last: Error | undefined
+  for (const target of chain) {
+    const key = `stt:${target}`
+    if (coolingDown(key)) {
+      last = new Error(`${STT_LABEL[target]} bateu o limite; volta em ${secs(cooldownLeft(key))} s.`)
+      continue
+    }
+    try {
+      const text = await transcribeWith(target, audio, mime)
+      if (HALLUCINATIONS.some((r) => r.test(text))) return { text: '' }
+      return { text }
+    } catch (e) {
+      last = e as Error
+      const ms = pauseFor(e, target === 'whisper-local')
+      if (ms) coolDown(key, STT_LABEL[target], ms)
+    }
+  }
+  return { text: '', error: last?.message ?? 'A transcrição falhou.', useOffline: true }
 }

@@ -35,6 +35,13 @@ export const DEFAULT_SETTINGS: Settings = {
   codeProjectsDir: '',
   codeProjectsDirWsl: '~/projetos',
   companionPowerTools: false,
+  autoUseOllama: false,
+  autoUseClaude: true,
+  summaryProvider: 'chat',
+  sttProvider: 'auto',
+  whisperUrl: '',
+  whisperModel: 'Systran/faster-whisper-small',
+  contextIdleMinutes: 30,
   codeAllowedCommands: [
     'Bash(npm test:*)',
     'Bash(npm run:*)',
@@ -79,6 +86,8 @@ let keys: Partial<Record<ProviderId, string>> = {}
 let memories: Memory[] = []
 let history: ChatMsg[] = []
 let reminders: Reminder[] = []
+/** Começo do contexto atual da conversa (ms epoch): o cérebro só recebe mensagens a partir daqui. */
+let contextStart = 0
 
 export function loadStore(): void {
   const s = readJson<Partial<Settings>>('settings.json', {})
@@ -98,6 +107,7 @@ export function loadStore(): void {
   }
   memories = readJson<Memory[]>('memories.json', [])
   history = readJson<ChatMsg[]>('history.json', [])
+  contextStart = readJson<{ start?: number }>('context.json', {}).start ?? 0
   reminders = readJson<Reminder[]>('reminders.json', [])
 }
 
@@ -138,12 +148,31 @@ export function deleteMemory(id: string): void {
 
 export const getHistory = (): ChatMsg[] => history
 export function pushHistory(...msgs: ChatMsg[]): void {
+  if (msgs.length) rollContextIfIdle(msgs[0].at)
   history = [...history, ...msgs].slice(-MAX_HISTORY)
   writeJson('history.json', history)
 }
 export function clearHistory(): void {
   history = []
   writeJson('history.json', history)
+  newContext(0)
+}
+
+export const getContextStart = (): number => contextStart
+export function newContext(at = Date.now()): void {
+  contextStart = at
+  writeJson('context.json', { start: at })
+}
+/** Ficou muito tempo sem conversa: o que vier a partir de `now` começa um contexto novo. */
+export function rollContextIfIdle(now = Date.now()): void {
+  const idle = settings.contextIdleMinutes
+  const last = history[history.length - 1]
+  if (idle > 0 && last && last.at >= contextStart && now - last.at > idle * 60_000) newContext(now)
+}
+/** As mensagens do contexto atual (o que o cérebro pode ver). */
+export function contextHistory(): ChatMsg[] {
+  rollContextIfIdle()
+  return history.filter((m) => m.at >= contextStart)
 }
 
 export const getReminders = (): Reminder[] => reminders

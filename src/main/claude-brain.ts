@@ -1,6 +1,6 @@
 import type { AskResult, Card } from '../shared/types'
 import { runClaude } from './claude'
-import { getHistory, getSettings, newId, pushHistory } from './store'
+import { contextHistory, getSettings, newId, pushHistory } from './store'
 import { runTool, toolsFor, type ToolOrigin } from './tools'
 
 /**
@@ -45,7 +45,7 @@ export async function askClaude(text: string, source: 'voz' | 'texto', systemPro
   const s = getSettings()
   const sys = systemPrompt + '\n\n' + toolProtocol(origin)
   const convo = [
-    ...getHistory()
+    ...contextHistory()
       .slice(-10)
       .map((h) => `${h.role === 'user' ? 'Usuário' : s.assistantName}: ${h.content}`),
     `Usuário: ${text}`

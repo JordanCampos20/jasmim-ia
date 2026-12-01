@@ -68,7 +68,7 @@ export function Bar(): JSX.Element {
     () =>
       window.jasmim.getState().then((s) => {
         setApp(s)
-        voiceRef.current = { cloud: s.keysSet.groq || s.keysSet.openai, localUrl: s.wakeStatus === 'pronto' ? s.wakeModelUrl : '' }
+        voiceRef.current = { cloud: s.sttCloud, localUrl: s.wakeStatus === 'pronto' ? s.wakeModelUrl : '' }
         const on = s.settings.wakeWord && s.wakeStatus === 'pronto'
         setWake((w) => (w.on === on && w.url === s.wakeModelUrl ? w : { on, url: s.wakeModelUrl }))
       }),
@@ -144,14 +144,18 @@ export function Bar(): JSX.Element {
     async (blob: Blob) => {
       setPhase('transcribing')
       const v = voiceRef.current
-      let t: { text: string; error?: string }
-      if (!v.cloud && v.localUrl) {
-        // Sem chave Groq/OpenAI: transcreve offline com o modelo do wake word.
-        t = await transcribeLocal(v.localUrl, blob)
+      const offline = (): Promise<{ text: string; error?: string }> =>
+        transcribeLocal(v.localUrl, blob)
           .then((text) => ({ text }))
           .catch((e) => ({ text: '', error: `Transcrição local falhou: ${e?.message ?? e}` }))
+      let t: { text: string; error?: string }
+      if (!v.cloud && v.localUrl) {
+        // Sem serviço de transcrição (ou "só offline"): usa o modelo do wake word.
+        t = await offline()
       } else {
-        t = await window.jasmim.transcribe(await blob.arrayBuffer(), blob.type)
+        const r = await window.jasmim.transcribe(await blob.arrayBuffer(), blob.type)
+        // Groq no limite, sem internet, Whisper local fora do ar: cai para o modelo offline.
+        t = r.useOffline && v.localUrl ? await offline() : r
       }
       if (t.error) return fail(t.error)
       if (!t.text) return fail('Não entendi. Tenta de novo?')
