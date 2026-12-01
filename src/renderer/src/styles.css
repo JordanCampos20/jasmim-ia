@@ -374,3 +374,36 @@ input:focus, select:focus { border-color: var(--accent); }
 .term-box .xterm { height: 100%; }
 .term-examples { padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 .term-page .code-new { margin-bottom: 4px; }
+
+/* Tela Cérebro: resumo por papel e seções */
+.roles { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); overflow: hidden; }
+.role { display: grid; grid-template-columns: 22px 150px 1fr auto; align-items: center; gap: 12px; padding: 12px 16px; background: none; border: 0; border-top: 1px solid var(--line); text-align: left; color: var(--text); cursor: pointer; }
+.role:first-child { border-top: 0; }
+.role:hover { background: rgba(255, 255, 255, 0.03); }
+.role-icon { color: var(--muted); }
+.role-warn .role-icon { color: var(--accent); }
+.role-name { display: flex; flex-direction: column; }
+.role-what { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.role-note { color: var(--accent); }
+.role-go { display: flex; align-items: center; gap: 2px; color: var(--muted); white-space: nowrap; }
+.role:hover .role-go { color: var(--text); }
+.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 7px; vertical-align: 1px; }
+.dot-ok { background: var(--leaf); }
+.dot-warn { background: var(--accent); }
+.sec-head { display: flex; align-items: flex-start; gap: 10px; margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); scroll-margin-top: 16px; }
+.sec-head svg { color: var(--accent); margin-top: 3px; }
+.sec-head h3 { margin: 0; font-size: 15px; }
+.stack { display: flex; flex-direction: column; gap: 14px; }
+.field { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--muted); }
+.field input, .field select { color: var(--text); }
+.form-grid .toggle-row { flex-direction: row; }
+.choice-list { display: flex; flex-direction: column; gap: 8px; }
+.choice { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
+.choice > span { display: flex; flex-direction: column; gap: 2px; }
+.choice input { margin-top: 3px; accent-color: var(--accent); }
+.choice-on { border-color: var(--accent); background: rgba(242, 217, 141, 0.05); }
+.row-between { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+@media (max-width: 760px) {
+  .role { grid-template-columns: 22px 1fr auto; }
+  .role-name { display: none; }
+}
