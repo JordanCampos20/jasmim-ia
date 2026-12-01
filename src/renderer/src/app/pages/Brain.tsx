@@ -1,10 +1,15 @@
 import { Check, Cpu, Sparkles, Target } from 'lucide-react'
 import { useState } from 'react'
-import type { BrainMode, ProviderId, TestResult } from '../../../../shared/types'
+import type { BrainMode, ProviderId, Settings, SttProvider, TestResult } from '../../../../shared/types'
 import type { PageProps } from '../App'
 
 const CLOUD: { id: ProviderId; label: string; hint: string; url: string }[] = [
-  { id: 'groq', label: 'Groq', hint: 'Muito rápida, tem uso grátis. Também faz a voz.', url: 'console.groq.com/keys' },
+  {
+    id: 'groq',
+    label: 'Groq',
+    hint: 'Muito rápida, tem uso grátis. Também faz a voz. Cada modelo tem um limite por minuto (veja em console.groq.com/settings/limits); se bater muito, troque o modelo.',
+    url: 'console.groq.com/keys'
+  },
   { id: 'gemini', label: 'Gemini', hint: 'Google, tem uso grátis. Reserva no modo automático.', url: 'aistudio.google.com/apikey' },
   { id: 'openai', label: 'ChatGPT', hint: 'OpenAI, pago por uso.', url: 'platform.openai.com/api-keys' }
 ]
@@ -19,6 +24,9 @@ export function Brain({ state }: PageProps): JSX.Element {
   const s = state.settings
   const [test, setTest] = useState<TestResult | null>(null)
   const [testing, setTesting] = useState(false)
+
+  const paused = state.cooldowns.filter((c) => c.until > Date.now())
+  const showOllama = s.brainMode === 'local' || (s.brainMode === 'auto' && s.autoUseOllama) || s.summaryProvider === 'ollama'
 
   async function runTest(): Promise<void> {
     setTesting(true)
@@ -44,6 +52,11 @@ export function Brain({ state }: PageProps): JSX.Element {
               ? `Modo ${MODES.find((m) => m.id === s.brainMode)?.title.toLowerCase()}`
               : 'Cole uma chave grátis da Groq abaixo para começar.'}
           </span>
+          {paused.length > 0 && (
+            <span className="cooldown-note">
+              Pausados por limite ou falha: {paused.map((c) => `${c.label} (até ${new Date(c.until).toLocaleTimeString('pt-BR')})`).join(', ')}
+            </span>
+          )}
         </div>
       </div>
 
@@ -80,7 +93,44 @@ export function Brain({ state }: PageProps): JSX.Element {
         </>
       )}
 
-      {s.brainMode === 'local' && (
+      {s.brainMode === 'auto' && (
+        <>
+          <h4 className="section-label">Reservas</h4>
+          <div className="panel">
+            <label className="toggle-row">
+              <input
+                type="checkbox"
+                checked={s.autoUseOllama}
+                onChange={(e) => window.jasmim.saveSettings({ autoUseOllama: e.target.checked })}
+              />
+              <span>
+                <strong>Usar o Ollama do PC como reserva</strong>
+                <div className="muted small">
+                  Quando a Groq ou o Gemini batem o limite, responde pelo Ollama. Se o Ollama estiver fechado, ele é pulado.
+                </div>
+              </span>
+            </label>
+            <label className="toggle-row" style={{ marginTop: 12 }}>
+              <input
+                type="checkbox"
+                checked={s.autoUseClaude}
+                disabled={!state.claudeAvailable}
+                onChange={(e) => window.jasmim.saveSettings({ autoUseClaude: e.target.checked })}
+              />
+              <span>
+                <strong>Usar o Claude Code como última reserva</strong>
+                <div className="muted small">
+                  {state.claudeAvailable
+                    ? 'Se nenhum outro responder, usa a sua assinatura do Claude (mais lento, ~2–4 s).'
+                    : 'Claude Code não encontrado neste PC.'}
+                </div>
+              </span>
+            </label>
+          </div>
+        </>
+      )}
+
+      {showOllama && (
         <>
           <h4 className="section-label">Ollama</h4>
           <div className="panel form-grid">
@@ -95,7 +145,10 @@ export function Brain({ state }: PageProps): JSX.Element {
                 onBlur={(e) => window.jasmim.saveSettings({ models: { ...s.models, ollama: e.target.value } })}
               />
             </label>
-            <p className="muted small">A voz usa a chave Groq, ou a transcrição offline se o modelo de voz estiver baixado (Ajustes).</p>
+            <p className="muted small">
+              O Ollama não transcreve áudio: a voz segue a escolha em "Quem faz cada coisa". Para ferramentas, prefira modelos que suportam
+              tool calling (ex.: qwen2.5, llama3.1).
+            </p>
           </div>
         </>
       )}
@@ -124,7 +177,6 @@ export function Brain({ state }: PageProps): JSX.Element {
                   {state.claudeAvailable
                     ? 'Usa o Claude Code da sua máquina e a sua assinatura, sem chave de API. Responde em ~2–4 s.'
                     : 'Instale o Claude Code (claude.com/claude-code), faça login e reabra o app.'}
-                  {s.brainMode === 'auto' && state.claudeAvailable && ' No modo automático, entra quando não há nenhuma chave.'}
                 </div>
               </div>
               <select
@@ -141,6 +193,8 @@ export function Brain({ state }: PageProps): JSX.Element {
           </div>
         </>
       )}
+
+      <Roles state={state} />
 
       <div className="row test-row">
         <button className="btn" onClick={runTest} disabled={testing}>
@@ -216,5 +270,108 @@ function ProviderRow(p: {
         />
       </div>
     </div>
+  )
+}
+
+const STT_OPTIONS: { id: SttProvider; label: string }[] = [
+  { id: 'auto', label: 'Automático (Groq → OpenAI → Whisper local → offline)' },
+  { id: 'groq', label: 'Groq (Whisper na nuvem, grátis)' },
+  { id: 'openai', label: 'OpenAI (Whisper, pago)' },
+  { id: 'whisper-local', label: 'Whisper no meu PC' },
+  { id: 'offline', label: 'Só o modelo offline da barra (Vosk)' }
+]
+
+const IDLE_OPTIONS = [
+  { v: 15, label: '15 minutos' },
+  { v: 30, label: '30 minutos' },
+  { v: 60, label: '1 hora' },
+  { v: 180, label: '3 horas' },
+  { v: 0, label: 'Nunca (só com "nova conversa")' }
+]
+
+/** Quem transcreve, quem resume os relatos do Claude e quando a conversa recomeça. */
+function Roles({ state }: Pick<PageProps, 'state'>): JSX.Element {
+  const s = state.settings
+  const summaryOptions: { id: Settings['summaryProvider']; label: string; ok: boolean }[] = [
+    { id: 'chat', label: 'O mesmo cérebro da conversa', ok: true },
+    { id: 'groq', label: 'Groq', ok: state.keysSet.groq },
+    { id: 'gemini', label: 'Gemini', ok: state.keysSet.gemini },
+    { id: 'openai', label: 'ChatGPT', ok: state.keysSet.openai },
+    { id: 'ollama', label: 'Ollama (no PC)', ok: true }
+  ]
+  return (
+    <>
+      <h4 className="section-label">Quem faz cada coisa</h4>
+      <div className="panel form-grid">
+        <label>
+          Transcrição (sua voz → texto)
+          <select value={s.sttProvider} onChange={(e) => window.jasmim.saveSettings({ sttProvider: e.target.value as SttProvider })}>
+            {STT_OPTIONS.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Resumos falados dos projetos de código
+          <select
+            value={s.summaryProvider}
+            onChange={(e) => window.jasmim.saveSettings({ summaryProvider: e.target.value as Settings['summaryProvider'] })}
+          >
+            {summaryOptions.map((o) => (
+              <option key={o.id} value={o.id} disabled={!o.ok}>
+                {o.label}
+                {o.ok ? '' : ' (sem chave)'}
+              </option>
+            ))}
+          </select>
+        </label>
+        {(s.sttProvider === 'whisper-local' || s.sttProvider === 'auto') && (
+          <>
+            <label>
+              Whisper local: endereço {s.sttProvider === 'auto' && '(opcional)'}
+              <input
+                defaultValue={s.whisperUrl}
+                placeholder="http://localhost:8000/v1"
+                onBlur={(e) => window.jasmim.saveSettings({ whisperUrl: e.target.value.trim() })}
+              />
+            </label>
+            <label>
+              Whisper local: modelo
+              <input defaultValue={s.whisperModel} onBlur={(e) => window.jasmim.saveSettings({ whisperModel: e.target.value.trim() })} />
+            </label>
+          </>
+        )}
+        <p className="muted small">
+          Qualquer servidor com a API de transcrição da OpenAI serve (ex.: speaches / faster-whisper-server). Se tudo falhar e o modelo
+          offline estiver baixado (Ajustes), a barra usa ele. A fala dela usa a voz neural, sem chave.
+        </p>
+        <p className="muted small">
+          Os resumos rodam a cada tarefa do Claude Code que termina. Mandar para o Ollama ou outro provedor poupa o limite do cérebro principal.
+        </p>
+      </div>
+
+      <h4 className="section-label">Memória da conversa</h4>
+      <div className="panel form-grid">
+        <label>
+          Começar um contexto novo depois de
+          <select
+            value={s.contextIdleMinutes}
+            onChange={(e) => window.jasmim.saveSettings({ contextIdleMinutes: Number(e.target.value) })}
+          >
+            {IDLE_OPTIONS.map((o) => (
+              <option key={o.v} value={o.v}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="muted small">
+          Sem conversa por esse tempo, a {s.assistantName} esquece o assunto anterior (o histórico continua na tela Conversa). Diga
+          "nova conversa" ou "muda de assunto" para recomeçar na hora. Os projetos de código têm a própria memória no Claude Code.
+        </p>
+      </div>
+    </>
   )
 }

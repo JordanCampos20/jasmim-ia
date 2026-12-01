@@ -3,6 +3,8 @@ export type BrainMode = 'auto' | 'manual' | 'local'
 export type MemoryCategory = 'pessoal' | 'trabalho' | 'saude' | 'gostos' | 'rotina' | 'outros'
 export type Page = 'inicio' | 'conversa' | 'codigo' | 'terminal' | 'cerebro' | 'memoria' | 'lembretes' | 'celular' | 'config'
 export type MediaAction = 'toggle' | 'next' | 'prev' | 'play' | 'pause'
+/** Quem transcreve a voz. auto = Groq, depois OpenAI, depois o Whisper local; offline = só o modelo Vosk da barra. */
+export type SttProvider = 'auto' | 'groq' | 'openai' | 'whisper-local' | 'offline'
 
 export interface Settings {
   userName: string
@@ -41,6 +43,18 @@ export interface Settings {
   codeProjectsDirWsl: string
   /** Pelo celular também: terminal, SSH, navegador e mudança de permissões (desligado por padrão). */
   companionPowerTools: boolean
+  /** Modo automático: usa o Ollama do PC como reserva quando as nuvens batem o limite ou falham. */
+  autoUseOllama: boolean
+  /** Modo automático: o Claude Code do PC como última reserva. */
+  autoUseClaude: boolean
+  /** Quem resume em voz os relatos do Claude Code. chat = o mesmo cérebro da conversa. */
+  summaryProvider: 'chat' | Exclude<ProviderId, 'claude'>
+  sttProvider: SttProvider
+  /** Servidor Whisper local compatível com a API da OpenAI (ex.: http://localhost:8000/v1). Vazio = desligado. */
+  whisperUrl: string
+  whisperModel: string
+  /** Minutos sem conversa para começar um contexto novo (0 = nunca). O histórico continua visível. */
+  contextIdleMinutes: number
 }
 
 export type UpdateStatus = 'dev' | 'idle' | 'checking' | 'latest' | 'downloading' | 'ready' | 'error'
@@ -215,6 +229,19 @@ export interface AppState {
   companionError?: string
   media: NowPlaying | null
   update: UpdateInfo
+  /** Dá para transcrever pela nuvem ou pelo Whisper local (sem contar o modelo offline da barra). */
+  sttCloud: boolean
+  /** Mensagens do histórico com at >= contextStart são o contexto atual da conversa. */
+  contextStart: number
+  /** Provedores pausados depois de bater o limite ou falhar, com o horário em que voltam (ms epoch). */
+  cooldowns: { label: string; until: number }[]
+}
+
+export interface TranscribeResult {
+  text: string
+  error?: string
+  /** Nenhum serviço conseguiu: a barra tenta o modelo offline, se estiver baixado. */
+  useOffline?: boolean
 }
 
 export interface AskResult {
@@ -239,10 +266,12 @@ export interface JasmimApi {
   addMemory(text: string, category: MemoryCategory): Promise<void>
   deleteMemory(id: string): Promise<void>
   clearHistory(): Promise<void>
+  /** Começa um contexto novo: o histórico continua visível, mas o cérebro deixa de recebê-lo. */
+  newConversation(): Promise<void>
   addReminder(text: string, minutes: number): Promise<void>
   deleteReminder(id: string): Promise<void>
   ask(text: string, source: 'voz' | 'texto'): Promise<AskResult>
-  transcribe(audio: ArrayBuffer, mime: string): Promise<{ text: string; error?: string }>
+  transcribe(audio: ArrayBuffer, mime: string): Promise<TranscribeResult>
   testBrain(): Promise<TestResult>
   downloadWakeModel(): Promise<void>
   regenerateCompanionToken(): Promise<AppState>

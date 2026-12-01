@@ -151,11 +151,19 @@ Alguns exemplos do que dá para pedir:
 
 **Modos:**
 
-- **Automático:** tenta Groq → Gemini → OpenAI, nessa ordem, com as chaves que você tiver. Se um falhar, passa para o próximo. Sem nenhuma chave, usa o Claude Code se ele estiver instalado.
+- **Automático:** tenta Groq → Gemini → OpenAI, nessa ordem, com as chaves que você tiver. Opcionalmente, o Ollama do PC e o Claude Code entram como reservas no fim da fila. Sem nenhuma chave, usa o Claude Code se ele estiver instalado.
 - **Eu escolho:** usa só o provedor que você escolher.
 - **Local:** usa só o Ollama.
 
 Os provedores de nuvem usam a API compatível com OpenAI (`/chat/completions` com *tool calling*). O Claude Code roda em modo `-p` e responde num protocolo JSON (`{fala, acoes}`) que o app executa.
+
+**Limites de uso:** quando um provedor responde 429, ele fica pausado pelo tempo que pediu (`retry-after` ou o "try again in 7.5s" da Groq) e a fila segue para o próximo, sem gastar chamadas à toa. A tela Cérebro mostra quem está pausado. Para caber no limite por minuto dos planos grátis, cada pedido leva só as ferramentas do assunto (música e clima, código, terminal ou navegador); se faltar alguma, o modelo pede `mais_ferramentas` e recebe todas.
+
+**Quem faz cada coisa** (tela Cérebro):
+
+- **Transcrição:** Groq → OpenAI → um servidor Whisper local (qualquer um com a API da OpenAI, como o speaches) → modelo offline (Vosk). O Ollama não transcreve áudio.
+- **Resumos falados** dos projetos de código: podem ir para outro provedor (ex.: Ollama) para poupar o limite do cérebro principal.
+- **Contexto da conversa:** depois de 30 min sem conversa (ajustável), ela começa um assunto novo. Diga "nova conversa" ou "muda de assunto" para recomeçar na hora. O histórico continua visível na tela Conversa.
 
 ## 💻 Modo Código (Claude Code)
 
@@ -226,6 +234,8 @@ src/
 │   ├── index.ts          # Janelas, atalho global, IPC, bandeja
 │   ├── assistant.ts      # Cadeia de cérebros, prompt, transcrição
 │   ├── tools.ts          # Ferramentas (música, clima, apps, lembretes…)
+│   ├── tool-groups.ts    # Escolhe só as ferramentas do assunto de cada pedido
+│   ├── limits.ts         # Pausa provedores que bateram o limite (429) ou falharam
 │   ├── claude.ts         # Localiza e executa o Claude Code
 │   ├── claude-brain.ts   # Protocolo JSON {fala, acoes} para o Claude
 │   ├── code.ts           # Conversas do Modo Código (Windows/WSL) e abrir arquivos do projeto
@@ -256,7 +266,8 @@ resources/
 
 1. Declare a ferramenta em `TOOL_DEFS` em [`src/main/tools.ts`](src/main/tools.ts) com `fn(nome, descrição, parâmetros, obrigatórios)`.
 2. Implemente o `case` correspondente em `runTool()`, retornando `{ data, card? }`.
-3. Pronto: ela já fica disponível para todos os cérebros, inclusive o Claude Code (o protocolo JSON é gerado a partir de `TOOL_DEFS`).
+3. Coloque o nome dela num grupo em `GROUP_OF` em [`src/main/tool-groups.ts`](src/main/tool-groups.ts) (sem grupo, ela vai junto com as básicas em todo pedido).
+4. Pronto: ela já fica disponível para todos os cérebros, inclusive o Claude Code (o protocolo JSON é gerado a partir de `TOOL_DEFS`).
 
 > [!IMPORTANT]
 > Nunca passe texto livre do modelo para um comando do sistema. Use alvos fixos (como o mapa `APPS`) e valide URLs.
@@ -360,6 +371,12 @@ Extraia o pacote sem a pasta `darwin` em `%LOCALAPPDATA%\electron-builder\Cache\
 <summary><b>"Nenhum cérebro configurado"</b></summary>
 
 Abra a tela **Cérebro** e cole uma chave (a da Groq é grátis), ou instale o Claude Code, ou mude para o modo **Local** com o Ollama rodando.
+</details>
+
+<details>
+<summary><b>"Bateu o limite de uso" / Groq 429</b></summary>
+
+O plano grátis da Groq tem limite de tokens por minuto por modelo (veja em [console.groq.com/settings/limits](https://console.groq.com/settings/limits)). A Groq fica pausada pelo tempo que pediu e o app tenta os outros. Para não ficar sem resposta: adicione uma chave do Gemini, ligue **Reservas → Ollama** ou **Claude Code** na tela Cérebro, ou troque o modelo da Groq por um com limite maior.
 </details>
 
 <details>

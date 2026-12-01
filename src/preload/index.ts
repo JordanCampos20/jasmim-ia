@@ -14,6 +14,7 @@ const api: JasmimApi = {
   addMemory: (text, category) => ipcRenderer.invoke('memory:add', text, category),
   deleteMemory: (id) => ipcRenderer.invoke('memory:delete', id),
   clearHistory: () => ipcRenderer.invoke('history:clear'),
+  newConversation: () => ipcRenderer.invoke('conversation:new'),
   addReminder: (text, minutes) => ipcRenderer.invoke('reminder:add', text, minutes),
   deleteReminder: (id) => ipcRenderer.invoke('reminder:delete', id),
   ask: (text, source) => ipcRenderer.invoke('assistant:ask', text, source),

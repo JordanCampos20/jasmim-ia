@@ -4,7 +4,10 @@ import {
 } from 'electron'
 import path from 'node:path'
 import icon from '../../resources/icon.png?asset'
-import type { AppState, CodeSession, MediaAction, MemoryCategory, NewCodeSession, NewTerminal, Page, ProviderId, Settings } from '../shared/types'
+import type {
+  AppState, CodeSession, MediaAction, MemoryCategory, NewCodeSession, NewTerminal, Page, ProviderId, Settings, TranscribeResult
+} from '../shared/types'
+import { clearCooldown, cooldownList, limitHooks } from './limits'
 import { ask, brainChain, humanRule, quickPending, summarizeForSpeech, testBrain, transcribe, voiceReady } from './assistant'
 import {
   closeAllTerminals, closeTerminal, createTerminal, listTerminals, resizeTerminal, sshHosts, terminalBuffer, writeTerminal
@@ -61,6 +64,9 @@ function buildState(): AppState {
     hotkeyOk,
     brainReady: brainChain().length > 0,
     voiceReady: voiceReady() || wake.status === 'pronto',
+    sttCloud: voiceReady(),
+    contextStart: store.getContextStart(),
+    cooldowns: cooldownList(),
     platform: process.platform
   }
 }
@@ -70,12 +76,16 @@ function broadcast(): void {
   notifyCompanion('changed')
 }
 
-/** Transcrição para o celular: Whisper se houver chave; senão, o modelo offline que roda na barra. */
-const pendingLocal = new Map<string, (r: { text: string; error?: string }) => void>()
-async function transcribeForPhone(audio: ArrayBuffer, mime: string): Promise<{ text: string; error?: string }> {
-  if (voiceReady()) return transcribe(audio, mime)
+/** Transcrição para o celular: os serviços configurados; se nenhum der, o modelo offline que roda na barra. */
+const pendingLocal = new Map<string, (r: TranscribeResult) => void>()
+async function transcribeForPhone(audio: ArrayBuffer, mime: string): Promise<TranscribeResult> {
+  const cloud = voiceReady() ? await transcribe(audio, mime) : undefined
+  if (cloud && !cloud.useOffline) return cloud
   if (wakeStatus().status !== 'pronto' || !bar) {
-    return { text: '', error: 'Para usar a voz, cole uma chave Groq (grátis) ou baixe o modelo de voz offline em Ajustes.' }
+    return {
+      text: '',
+      error: cloud?.error ?? 'Para usar a voz, cole uma chave Groq (grátis) ou baixe o modelo de voz offline em Ajustes.'
+    }
   }
   const id = store.newId()
   return new Promise((resolve) => {
@@ -251,6 +261,11 @@ function registerIpc(): void {
   ipcMain.handle('settings:save', async (_e, patch: Partial<Settings>) => {
     const before = store.getSettings()
     const s = store.updateSettings(patch)
+    // endereço ou modelo novo: tenta de novo na hora em vez de esperar a pausa
+    const changed = (p: ProviderId): boolean => before.models[p] !== s.models[p]
+    if (before.ollamaUrl !== s.ollamaUrl || changed('ollama') || (patch.autoUseOllama && !before.autoUseOllama)) clearCooldown('ollama')
+    for (const p of ['groq', 'gemini', 'openai'] as ProviderId[]) if (changed(p)) clearCooldown(p)
+    if (patch.whisperUrl !== undefined || patch.whisperModel !== undefined) clearCooldown('stt:whisper-local')
     if (patch.hotkey && patch.hotkey !== before.hotkey) registerHotkey()
     if (patch.openAtLogin !== undefined) app.setLoginItemSettings({ openAtLogin: s.openAtLogin })
     if (patch.companionEnabled !== undefined && patch.companionEnabled !== before.companionEnabled) await syncCompanion()
@@ -317,7 +332,7 @@ function registerIpc(): void {
     bar.setFocusable(focusable)
     if (focusable) bar.focus()
   })
-  ipcMain.on('bar:transcribe-result', (_e, id: string, r: { text: string; error?: string }) => {
+  ipcMain.on('bar:transcribe-result', (_e, id: string, r: TranscribeResult) => {
     pendingLocal.get(id)?.(r)
     pendingLocal.delete(id)
   })
@@ -325,6 +340,9 @@ function registerIpc(): void {
   ipcMain.on('media:control', (_e, action: MediaAction) => mediaControl(action))
   ipcMain.handle('key:set', (_e, pid: ProviderId, key: string) => {
     store.setKey(pid, key)
+    // chave nova: a pausa por chave inválida ou limite da antiga não vale mais
+    clearCooldown(pid)
+    clearCooldown(`stt:${pid}`)
     broadcast()
     return buildState()
   })
@@ -338,6 +356,10 @@ function registerIpc(): void {
   })
   ipcMain.handle('history:clear', () => {
     store.clearHistory()
+    broadcast()
+  })
+  ipcMain.handle('conversation:new', () => {
+    store.newContext()
     broadcast()
   })
   ipcMain.handle('reminder:add', (_e, text: string, minutes: number) => {
@@ -438,6 +460,7 @@ if (!app.requestSingleInstanceLock()) {
       win?.webContents.send('term:change', id)
     }
     toolHooks.announce = (text) => announceInBar(text)
+    limitHooks.changed = broadcast
     registerIpc()
     registerHotkey()
     onMediaChange((m) => {
