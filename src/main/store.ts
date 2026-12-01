@@ -17,6 +17,7 @@ export const DEFAULT_SETTINGS: Settings = {
     claude: 'haiku'
   },
   ollamaUrl: 'http://localhost:11434',
+  ollamaKeepAlive: '5m',
   hotkey: 'Control+Shift+Space',
   speak: true,
   city: 'São Paulo',

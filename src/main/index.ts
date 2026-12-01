@@ -8,7 +8,7 @@ import type {
   AppState, CodeSession, MediaAction, MemoryCategory, NewCodeSession, NewTerminal, Page, ProviderId, Settings, TranscribeResult
 } from '../shared/types'
 import { clearCooldown, cooldownList, limitHooks } from './limits'
-import { ask, brainChain, humanRule, quickPending, summarizeForSpeech, testBrain, transcribe, voiceReady } from './assistant'
+import { applyOllamaKeepAlive, ask, brainChain, humanRule, quickPending, summarizeForSpeech, testBrain, transcribe, voiceReady } from './assistant'
 import {
   closeAllTerminals, closeTerminal, createTerminal, listTerminals, resizeTerminal, sshHosts, terminalBuffer, writeTerminal
 } from './terminal'
@@ -281,6 +281,11 @@ function registerIpc(): void {
       before.voiceEngine !== s.voiceEngine
     )
       syncWhisper()
+    if (
+      before.ollamaKeepAlive !== s.ollamaKeepAlive ||
+      (s.ollamaKeepAlive === '-1' && (before.models.ollama !== s.models.ollama || before.brainMode !== s.brainMode || before.provider !== s.provider || before.autoUseOllama !== s.autoUseOllama))
+    )
+      applyOllamaKeepAlive()
     if (patch.hotkey && patch.hotkey !== before.hotkey) registerHotkey()
     if (patch.openAtLogin !== undefined) app.setLoginItemSettings({ openAtLogin: s.openAtLogin })
     if (patch.companionEnabled !== undefined && patch.companionEnabled !== before.companionEnabled) await syncCompanion()
@@ -491,6 +496,7 @@ if (!app.requestSingleInstanceLock()) {
     syncCompanion()
     whisperHooks.changed = broadcast
     syncWhisper()
+    if (store.getSettings().ollamaKeepAlive === '-1') applyOllamaKeepAlive()
     createBar()
     createTray()
     startReminderLoop()

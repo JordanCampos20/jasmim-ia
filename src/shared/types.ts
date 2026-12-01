@@ -13,6 +13,8 @@ export interface Settings {
   provider: ProviderId
   models: Record<ProviderId, string>
   ollamaUrl: string
+  /** Quanto tempo o Ollama mantém o modelo na GPU depois de usar ('5m', '30m', '2h' ou '-1' = sempre). */
+  ollamaKeepAlive: string
   hotkey: string
   speak: boolean
   city: string

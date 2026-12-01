@@ -47,7 +47,8 @@ async function chatOnce(pid: ProviderId, messages: Msg[], tools: unknown[] | fal
       model: s.models[pid],
       messages,
       temperature: 0.4,
-      ...(tools && tools.length ? { tools, tool_choice: 'auto' } : {})
+      ...(tools && tools.length ? { tools, tool_choice: 'auto' } : {}),
+      ...(pid === 'ollama' ? { keep_alive: keepAlive(s.ollamaKeepAlive) } : {})
     }),
     // modelo local carregando do disco pode levar bem mais que um da nuvem
     signal: AbortSignal.timeout(pid === 'ollama' ? 90_000 : 30_000)
@@ -55,6 +56,35 @@ async function chatOnce(pid: ProviderId, messages: Msg[], tools: unknown[] | fal
   if (!res.ok) throw await httpError(PROVIDERS[pid].label, res)
   const json = await res.json()
   return json.choices[0].message
+}
+
+/** '-1' vira número: o Ollama entende -1 como "nunca descarregar". */
+const keepAlive = (v: string): string | number => (v.trim() === '-1' ? -1 : v.trim() || '5m')
+
+/**
+ * Aplica o "manter carregado" agora, sem esperar a próxima fala: com "sempre", já carrega o modelo na GPU
+ * (a primeira resposta não paga os segundos de carregar do disco). Ollama fechado: ignora.
+ */
+export async function applyOllamaKeepAlive(): Promise<void> {
+  const s = getSettings()
+  if (!brainChain().includes('ollama') && s.summaryProvider !== 'ollama') return
+  const base = s.ollamaUrl.replace(/\/$/, '')
+  const keep = keepAlive(s.ollamaKeepAlive)
+  try {
+    if (keep !== -1) {
+      // Só ajusta o prazo de um modelo já carregado; não carrega na GPU à toa.
+      const ps = (await (await fetch(`${base}/api/ps`, { signal: AbortSignal.timeout(3000) })).json()) as { models?: { name: string }[] }
+      const name = s.models.ollama.includes(':') ? s.models.ollama : `${s.models.ollama}:latest`
+      if (!ps.models?.some((m) => m.name === name)) return
+    }
+    await fetch(`${base}/api/generate`, {
+      method: 'POST',
+      body: JSON.stringify({ model: s.models.ollama, keep_alive: keep }),
+      signal: AbortSignal.timeout(120_000)
+    })
+  } catch {
+    /* Ollama fechado ou modelo não baixado */
+  }
 }
 
 /** Nenhum cérebro da cadeia (fora o Claude Code) conseguiu responder. */

@@ -20,6 +20,13 @@ const MODES: { id: BrainMode; title: string; desc: string; icon: typeof Sparkles
   { id: 'local', title: 'No meu PC', desc: 'Roda offline com Ollama. Precisa de um PC forte.', icon: Cpu }
 ]
 
+const KEEP_ALIVE = [
+  { v: '5m', label: '5 minutos depois de usar (padrão do Ollama)' },
+  { v: '30m', label: '30 minutos' },
+  { v: '2h', label: '2 horas' },
+  { v: '-1', label: 'Sempre (enquanto o Ollama estiver aberto)' }
+]
+
 export function Brain({ state }: PageProps): JSX.Element {
   const s = state.settings
   const [test, setTest] = useState<TestResult | null>(null)
@@ -145,6 +152,20 @@ export function Brain({ state }: PageProps): JSX.Element {
                 onBlur={(e) => window.jasmim.saveSettings({ models: { ...s.models, ollama: e.target.value } })}
               />
             </label>
+            <label>
+              Manter o modelo carregado na GPU
+              <select value={s.ollamaKeepAlive} onChange={(e) => window.jasmim.saveSettings({ ollamaKeepAlive: e.target.value })}>
+                {KEEP_ALIVE.map((o) => (
+                  <option key={o.v} value={o.v}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p className="muted small">
+              Descarregado, a primeira fala espera o modelo voltar para a GPU (alguns segundos). "Sempre" deixa ele pronto, mas ocupa a memória
+              da placa (~5 GB o qwen2.5:7b) o tempo todo.
+            </p>
             <p className="muted small">
               O Ollama não transcreve áudio: a voz segue a escolha em "Quem faz cada coisa". Para ferramentas, prefira modelos que suportam
               tool calling (ex.: qwen2.5, llama3.1).
