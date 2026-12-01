@@ -7,6 +7,7 @@ import { listTerminals, sshHosts } from './terminal'
 import { beginTurn, runTool, type ToolOrigin } from './tools'
 import { isMetaTool, pickTools, rememberGroups, type ToolGroup } from './tool-groups'
 import { ProviderError, clearCooldown, coolDown, cooldownLeft, coolingDown, httpError, pauseFor, secs, sleep } from './limits'
+import { MANAGED_URL } from './whisper-local'
 
 export const PROVIDERS: Record<ProviderId, { label: string; base: (s: Settings) => string }> = {
   groq: { label: 'Groq', base: () => 'https://api.groq.com/openai/v1' },
@@ -46,7 +47,8 @@ async function chatOnce(pid: ProviderId, messages: Msg[], tools: unknown[] | fal
       model: s.models[pid],
       messages,
       temperature: 0.4,
-      ...(tools && tools.length ? { tools, tool_choice: 'auto' } : {})
+      ...(tools && tools.length ? { tools, tool_choice: 'auto' } : {}),
+      ...(pid === 'ollama' ? { keep_alive: keepAlive(s.ollamaKeepAlive) } : {})
     }),
     // modelo local carregando do disco pode levar bem mais que um da nuvem
     signal: AbortSignal.timeout(pid === 'ollama' ? 90_000 : 30_000)
@@ -54,6 +56,35 @@ async function chatOnce(pid: ProviderId, messages: Msg[], tools: unknown[] | fal
   if (!res.ok) throw await httpError(PROVIDERS[pid].label, res)
   const json = await res.json()
   return json.choices[0].message
+}
+
+/** '-1' vira número: o Ollama entende -1 como "nunca descarregar". */
+const keepAlive = (v: string): string | number => (v.trim() === '-1' ? -1 : v.trim() || '5m')
+
+/**
+ * Aplica o "manter carregado" agora, sem esperar a próxima fala: com "sempre", já carrega o modelo na GPU
+ * (a primeira resposta não paga os segundos de carregar do disco). Ollama fechado: ignora.
+ */
+export async function applyOllamaKeepAlive(): Promise<void> {
+  const s = getSettings()
+  if (!brainChain().includes('ollama') && s.summaryProvider !== 'ollama') return
+  const base = s.ollamaUrl.replace(/\/$/, '')
+  const keep = keepAlive(s.ollamaKeepAlive)
+  try {
+    if (keep !== -1) {
+      // Só ajusta o prazo de um modelo já carregado; não carrega na GPU à toa.
+      const ps = (await (await fetch(`${base}/api/ps`, { signal: AbortSignal.timeout(3000) })).json()) as { models?: { name: string }[] }
+      const name = s.models.ollama.includes(':') ? s.models.ollama : `${s.models.ollama}:latest`
+      if (!ps.models?.some((m) => m.name === name)) return
+    }
+    await fetch(`${base}/api/generate`, {
+      method: 'POST',
+      body: JSON.stringify({ model: s.models.ollama, keep_alive: keep }),
+      signal: AbortSignal.timeout(120_000)
+    })
+  } catch {
+    /* Ollama fechado ou modelo não baixado */
+  }
 }
 
 /** Nenhum cérebro da cadeia (fora o Claude Code) conseguiu responder. */
@@ -401,7 +432,7 @@ const STT_LABEL: Record<SttTarget, string> = { groq: 'Groq (voz)', openai: 'Open
 /** Ordem dos serviços de transcrição (sem contar o modelo offline da barra, que é a última reserva). */
 export function sttChain(): SttTarget[] {
   const s = getSettings()
-  const ok: Record<SttTarget, boolean> = { groq: hasKey('groq'), openai: hasKey('openai'), 'whisper-local': !!s.whisperUrl.trim() }
+  const ok: Record<SttTarget, boolean> = { groq: hasKey('groq'), openai: hasKey('openai'), 'whisper-local': s.whisperManaged || !!s.whisperUrl.trim() }
   if (s.sttProvider === 'offline') return []
   if (s.sttProvider !== 'auto') return ok[s.sttProvider] ? [s.sttProvider] : []
   return (['groq', 'openai', 'whisper-local'] as SttTarget[]).filter((p) => ok[p])
@@ -425,7 +456,8 @@ async function transcribeWith(target: SttTarget, audio: ArrayBuffer, mime: strin
   const names = [...listCode().slice(0, 6).map((c) => c.title), ...listTerminals().map((t) => t.title), ...sshHosts().slice(0, 5)]
   const vocab = names.length ? ` Projetos: ${[...new Set(names)].join(', ')}.` : ''
   form.append('prompt', `Ei, ${s.assistantName}.${vocab} Claude, commit, push, pull request, WSL, terminal, npm, git.`.slice(0, 600))
-  const base = target === 'whisper-local' ? s.whisperUrl.trim().replace(/\/$/, '') : PROVIDERS[target].base(s)
+  const local = s.whisperManaged ? MANAGED_URL : s.whisperUrl.trim().replace(/\/$/, '')
+  const base = target === 'whisper-local' ? local : PROVIDERS[target].base(s)
   const key = target === 'whisper-local' ? 'local' : getKey(target)
   const res = await fetch(`${base}/audio/transcriptions`, {
     method: 'POST',

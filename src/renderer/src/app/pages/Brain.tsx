@@ -1,6 +1,6 @@
 import { Check, Cpu, Sparkles, Target } from 'lucide-react'
 import { useState } from 'react'
-import type { BrainMode, ProviderId, Settings, SttProvider, TestResult } from '../../../../shared/types'
+import type { BrainMode, ProviderId, Settings, SttProvider, TestResult, WhisperStatus } from '../../../../shared/types'
 import type { PageProps } from '../App'
 
 const CLOUD: { id: ProviderId; label: string; hint: string; url: string }[] = [
@@ -18,6 +18,13 @@ const MODES: { id: BrainMode; title: string; desc: string; icon: typeof Sparkles
   { id: 'auto', title: 'Automático grátis', desc: 'Usa Groq e Gemini de graça e troca sozinho quando um bate o limite.', icon: Sparkles },
   { id: 'manual', title: 'Eu escolho a IA', desc: 'Claude, Groq, Gemini ou ChatGPT, no modelo que você quiser.', icon: Target },
   { id: 'local', title: 'No meu PC', desc: 'Roda offline com Ollama. Precisa de um PC forte.', icon: Cpu }
+]
+
+const KEEP_ALIVE = [
+  { v: '5m', label: '5 minutos depois de usar (padrão do Ollama)' },
+  { v: '30m', label: '30 minutos' },
+  { v: '2h', label: '2 horas' },
+  { v: '-1', label: 'Sempre (enquanto o Ollama estiver aberto)' }
 ]
 
 export function Brain({ state }: PageProps): JSX.Element {
@@ -145,6 +152,20 @@ export function Brain({ state }: PageProps): JSX.Element {
                 onBlur={(e) => window.jasmim.saveSettings({ models: { ...s.models, ollama: e.target.value } })}
               />
             </label>
+            <label>
+              Manter o modelo carregado na GPU
+              <select value={s.ollamaKeepAlive} onChange={(e) => window.jasmim.saveSettings({ ollamaKeepAlive: e.target.value })}>
+                {KEEP_ALIVE.map((o) => (
+                  <option key={o.v} value={o.v}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p className="muted small">
+              Descarregado, a primeira fala espera o modelo voltar para a GPU (alguns segundos). "Sempre" deixa ele pronto, mas ocupa a memória
+              da placa (~5 GB o qwen2.5:7b) o tempo todo.
+            </p>
             <p className="muted small">
               O Ollama não transcreve áudio: a voz segue a escolha em "Quem faz cada coisa". Para ferramentas, prefira modelos que suportam
               tool calling (ex.: qwen2.5, llama3.1).
@@ -273,6 +294,13 @@ function ProviderRow(p: {
   )
 }
 
+const WHISPER_LABEL: Record<WhisperStatus, string> = {
+  off: 'Desligado',
+  iniciando: 'Iniciando…',
+  pronto: 'Pronto',
+  erro: 'Com erro'
+}
+
 const STT_OPTIONS: { id: SttProvider; label: string }[] = [
   { id: 'auto', label: 'Automático (Groq → OpenAI → Whisper local → offline)' },
   { id: 'groq', label: 'Groq (Whisper na nuvem, grátis)' },
@@ -328,6 +356,45 @@ function Roles({ state }: Pick<PageProps, 'state'>): JSX.Element {
           </select>
         </label>
         {(s.sttProvider === 'whisper-local' || s.sttProvider === 'auto') && (
+          <label className="toggle-row" style={{ gridColumn: '1 / -1' }}>
+            <input
+              type="checkbox"
+              checked={s.whisperManaged}
+              onChange={(e) => window.jasmim.saveSettings({ whisperManaged: e.target.checked })}
+            />
+            <span>
+              <strong>Rodar o Whisper no meu PC</strong>
+              <div className="muted small">
+                O Jasmim abre e fecha o Whisper sozinho (Python pelo uv; GPU NVIDIA se houver, senão CPU). A primeira vez baixa ~3 GB.
+                Precisa do uv: <code>winget install astral-sh.uv</code>
+              </div>
+              {s.whisperManaged && (
+                <div className={`small ${state.whisper.status === 'erro' ? 'cooldown-note' : 'muted'}`} style={{ marginTop: 4 }}>
+                  {WHISPER_LABEL[state.whisper.status]}
+                  {state.whisper.detail ? ` · ${state.whisper.detail}` : ''}
+                </div>
+              )}
+            </span>
+          </label>
+        )}
+        {(s.sttProvider === 'whisper-local' || s.sttProvider === 'auto') && s.whisperManaged && (
+          <label style={{ gridColumn: '1 / -1' }}>
+            Modelo do Whisper no PC
+            <input
+              defaultValue={s.whisperManagedModel}
+              placeholder="dropbox-dash/faster-whisper-large-v3-turbo (padrão na GPU; small na CPU)"
+              onBlur={(e) => {
+                const v = e.target.value.trim()
+                if (v !== s.whisperManagedModel) window.jasmim.saveSettings({ whisperManagedModel: v })
+              }}
+            />
+            <span className="muted small">
+              Vazio = o large-v3-turbo (o mesmo da Groq) na GPU. Aceita nomes do faster-whisper (small, large-v3) ou um repositório do Hugging
+              Face. Trocar reinicia o Whisper e baixa o modelo novo.
+            </span>
+          </label>
+        )}
+        {(s.sttProvider === 'whisper-local' || s.sttProvider === 'auto') && !s.whisperManaged && (
           <>
             <label>
               Whisper local: endereço {s.sttProvider === 'auto' && '(opcional)'}

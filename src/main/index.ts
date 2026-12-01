@@ -8,7 +8,7 @@ import type {
   AppState, CodeSession, MediaAction, MemoryCategory, NewCodeSession, NewTerminal, Page, ProviderId, Settings, TranscribeResult
 } from '../shared/types'
 import { clearCooldown, cooldownList, limitHooks } from './limits'
-import { ask, brainChain, humanRule, quickPending, summarizeForSpeech, testBrain, transcribe, voiceReady } from './assistant'
+import { applyOllamaKeepAlive, ask, brainChain, humanRule, quickPending, summarizeForSpeech, testBrain, transcribe, voiceReady } from './assistant'
 import {
   closeAllTerminals, closeTerminal, createTerminal, listTerminals, resizeTerminal, sshHosts, terminalBuffer, writeTerminal
 } from './terminal'
@@ -22,7 +22,8 @@ import { syncClaudeToWsl } from './claude-sync'
 import { companionInfo, notifyCompanion, refreshCompanionInfo, startCompanion, stopCompanion } from './companion'
 import { getMedia, mediaControl, onMediaChange, startMedia, stopMedia } from './media'
 import { unpacked } from './paths'
-import { synthesize } from './tts'
+import { speakAudio, warmUp } from './tts'
+import { stopWhisper, syncWhisper, whisperHooks, whisperState } from './whisper-local'
 import * as store from './store'
 import { checkForUpdates, initUpdater, installUpdate, scheduleUpdates, updateInfo } from './updater'
 import { WAKE_MODEL_URL, downloadWakeModel, initWake, registerWakeScheme, wakeStatus } from './wakeword'
@@ -67,6 +68,7 @@ function buildState(): AppState {
     sttCloud: voiceReady(),
     contextStart: store.getContextStart(),
     cooldowns: cooldownList(),
+    whisper: whisperState(),
     platform: process.platform
   }
 }
@@ -139,6 +141,9 @@ function createBar(): void {
   })
   bar.setAlwaysOnTop(true, 'screen-saver')
   bar.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  // A janela é maior que a pílula (sombra e respiro): a parte transparente não pode roubar cliques
+  // do que está embaixo (ex.: os favoritos do navegador). forward: true mantém o mouseenter da pílula.
+  bar.setIgnoreMouseEvents(true, { forward: true })
   loadPage(bar, 'bar')
 }
 
@@ -148,7 +153,10 @@ function placeBar(width: number, height: number, visible: boolean): void {
   const x = Math.round(d.bounds.x + (d.bounds.width - width) / 2)
   bar.setBounds({ x, y: d.bounds.y + 4, width: Math.round(width), height: Math.round(height) })
   if (visible && !bar.isVisible()) bar.showInactive()
-  if (!visible && bar.isVisible()) bar.hide()
+  if (!visible && bar.isVisible()) {
+    bar.hide()
+    bar.setIgnoreMouseEvents(true, { forward: true }) // escondida, o mouseleave pode não chegar
+  }
 }
 
 function toggleListen(): void {
@@ -265,7 +273,19 @@ function registerIpc(): void {
     const changed = (p: ProviderId): boolean => before.models[p] !== s.models[p]
     if (before.ollamaUrl !== s.ollamaUrl || changed('ollama') || (patch.autoUseOllama && !before.autoUseOllama)) clearCooldown('ollama')
     for (const p of ['groq', 'gemini', 'openai'] as ProviderId[]) if (changed(p)) clearCooldown(p)
-    if (patch.whisperUrl !== undefined || patch.whisperModel !== undefined) clearCooldown('stt:whisper-local')
+    if (patch.whisperUrl !== undefined || patch.whisperModel !== undefined || patch.whisperManaged !== undefined) clearCooldown('stt:whisper-local')
+    if (
+      before.whisperManaged !== s.whisperManaged ||
+      before.sttProvider !== s.sttProvider ||
+      before.whisperManagedModel !== s.whisperManagedModel ||
+      before.voiceEngine !== s.voiceEngine
+    )
+      syncWhisper()
+    if (
+      before.ollamaKeepAlive !== s.ollamaKeepAlive ||
+      (s.ollamaKeepAlive === '-1' && (before.models.ollama !== s.models.ollama || before.brainMode !== s.brainMode || before.provider !== s.provider || before.autoUseOllama !== s.autoUseOllama))
+    )
+      applyOllamaKeepAlive()
     if (patch.hotkey && patch.hotkey !== before.hotkey) registerHotkey()
     if (patch.openAtLogin !== undefined) app.setLoginItemSettings({ openAtLogin: s.openAtLogin })
     if (patch.companionEnabled !== undefined && patch.companionEnabled !== before.companionEnabled) await syncCompanion()
@@ -289,11 +309,14 @@ function registerIpc(): void {
       closeAllTerminals()
     })
   )
-  ipcMain.handle('tts:speak', async (_e, text: string) => {
+  ipcMain.on('tts:warm', () => {
     const s = store.getSettings()
+    if (s.speak && s.voiceEngine === 'neural') warmUp(s.voiceName)
+  })
+  ipcMain.handle('tts:speak', async (_e, text: string) => {
     try {
-      const buf = await synthesize(text, s.voiceName, s.voiceRate)
-      return { audio: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) }
+      const { audio: buf, mime } = await speakAudio(text)
+      return { audio: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), mime }
     } catch (e) {
       return { error: (e as Error).message }
     }
@@ -379,6 +402,7 @@ function registerIpc(): void {
   ipcMain.handle('brain:test', () => testBrain())
   ipcMain.on('bar:listen', toggleListen)
   ipcMain.on('bar:size', (_e, w: number, h: number, visible: boolean) => placeBar(w, h, visible))
+  ipcMain.on('bar:mouse', (_e, inside: boolean) => bar?.setIgnoreMouseEvents(!inside, { forward: true }))
   ipcMain.on('app:open', (_e, page?: Page) => showMain(page))
 }
 
@@ -470,6 +494,9 @@ if (!app.requestSingleInstanceLock()) {
     startMedia()
     findClaude().then(broadcast)
     syncCompanion()
+    whisperHooks.changed = broadcast
+    syncWhisper()
+    if (store.getSettings().ollamaKeepAlive === '-1') applyOllamaKeepAlive()
     createBar()
     createTray()
     startReminderLoop()
@@ -499,6 +526,7 @@ if (!app.requestSingleInstanceLock()) {
     globalShortcut.unregisterAll()
     stopMedia()
     stopCompanion()
+    stopWhisper()
     stopAllCode()
     closeAllTerminals()
   })

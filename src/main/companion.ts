@@ -8,7 +8,7 @@ import icon from '../../resources/icon.png?asset'
 import type { AskResult, CompanionInfo, MediaAction, NowPlaying } from '../shared/types'
 import { getCertificate } from './cert'
 import { companionPage } from './companion-page'
-import { synthesize } from './tts'
+import { speakAudio } from './tts'
 import { addReminder, getHistory, getReminders, getSettings, updateSettings } from './store'
 
 /**
@@ -173,11 +173,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
       const { text } = await readBody(req)
       const t = String(text ?? '').trim().slice(0, 1500)
       const s = getSettings()
-      if (!t || s.voiceEngine !== 'neural') return json(res, 204, {})
+      if (!t || s.voiceEngine === 'sistema') return json(res, 204, {})
       try {
-        const mp3 = await synthesize(t, s.voiceName, s.voiceRate)
-        res.writeHead(200, { 'content-type': 'audio/mpeg', 'cache-control': 'no-store' })
-        return void res.end(mp3)
+        const { audio, mime } = await speakAudio(t)
+        res.writeHead(200, { 'content-type': mime, 'cache-control': 'no-store' })
+        return void res.end(audio)
       } catch {
         return json(res, 204, {})
       }

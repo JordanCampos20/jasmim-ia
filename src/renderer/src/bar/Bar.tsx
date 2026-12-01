@@ -161,11 +161,12 @@ export function Bar(): JSX.Element {
       if (!t.text) return fail('Não entendi. Tenta de novo?')
       setTranscript(t.text)
       setPhase('thinking')
+      if (settings?.speak && settings.voiceEngine === 'neural') window.jasmim.ttsWarm()
       const r = await window.jasmim.ask(t.text, 'voz')
       if (r.error) return fail(r.error)
       showAnswer(r.reply, r.card, { voice: true })
     },
-    [fail, showAnswer]
+    [fail, showAnswer, settings]
   )
 
   const start = useCallback(async (follow = false) => {
@@ -318,7 +319,12 @@ export function Bar(): JSX.Element {
 
   return (
     <div className="bar-stage">
-      <div ref={boxRef} className={`pill pill--${phase}`}>
+      <div
+        ref={boxRef}
+        className={`pill pill--${phase}`}
+        onMouseEnter={() => window.jasmim.setBarMouse(true)}
+        onMouseLeave={() => window.jasmim.setBarMouse(false)}
+      >
         {phase === 'idle' && (
           <button
             className="pill-idle"

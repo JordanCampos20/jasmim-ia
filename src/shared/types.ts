@@ -13,6 +13,8 @@ export interface Settings {
   provider: ProviderId
   models: Record<ProviderId, string>
   ollamaUrl: string
+  /** Quanto tempo o Ollama mantém o modelo na GPU depois de usar ('5m', '30m', '2h' ou '-1' = sempre). */
+  ollamaKeepAlive: string
   hotkey: string
   speak: boolean
   city: string
@@ -24,7 +26,10 @@ export interface Settings {
   companionEnabled: boolean
   companionToken: string
   companionPort: number
-  voiceEngine: 'neural' | 'sistema'
+  /** neural = Edge (internet); kokoro = Kokoro-82M no PC (CPU); sistema = voz do Windows. */
+  voiceEngine: 'neural' | 'kokoro' | 'sistema'
+  /** Voz do Kokoro (pf_dora, pm_alex, pm_santa). */
+  kokoroVoice: string
   voiceName: string
   /** velocidade da fala em %, ex.: 8 = 8% mais rápida */
   voiceRate: number
@@ -53,6 +58,10 @@ export interface Settings {
   /** Servidor Whisper local compatível com a API da OpenAI (ex.: http://localhost:8000/v1). Vazio = desligado. */
   whisperUrl: string
   whisperModel: string
+  /** O Jasmim sobe e derruba o próprio Whisper (Python via uv, GPU se houver) em 127.0.0.1:8765. */
+  whisperManaged: boolean
+  /** Modelo do Whisper gerenciado (nome do faster-whisper ou repositório do Hugging Face). Vazio = padrão. */
+  whisperManagedModel: string
   /** Minutos sem conversa para começar um contexto novo (0 = nunca). O histórico continua visível. */
   contextIdleMinutes: number
 }
@@ -235,7 +244,11 @@ export interface AppState {
   contextStart: number
   /** Provedores pausados depois de bater o limite ou falhar, com o horário em que voltam (ms epoch). */
   cooldowns: { label: string; until: number }[]
+  /** Whisper local gerenciado pelo Jasmim. */
+  whisper: { status: WhisperStatus; detail: string }
 }
+
+export type WhisperStatus = 'off' | 'iniciando' | 'pronto' | 'erro'
 
 export interface TranscribeResult {
   text: string
@@ -279,7 +292,9 @@ export interface JasmimApi {
   mediaControl(action: MediaAction): void
   onMedia(cb: (m: NowPlaying | null) => void): () => void
   /** MP3 da voz neural; erro quando indisponível (a barra cai para a voz do sistema). */
-  tts(text: string): Promise<{ audio?: ArrayBuffer; error?: string }>
+  tts(text: string): Promise<{ audio?: ArrayBuffer; mime?: string; error?: string }>
+  /** Abre a conexão da voz neural antes da resposta chegar. */
+  ttsWarm(): void
   setBarFocusable(focusable: boolean): void
   // atualizações
   checkUpdates(): Promise<UpdateInfo>
@@ -318,6 +333,8 @@ export interface JasmimApi {
   listen(): void
   openApp(page?: Page): void
   setBarSize(width: number, height: number, visible: boolean): void
+  /** O mouse está sobre a pílula? Fora dela, a janela transparente deixa o clique passar. */
+  setBarMouse(inside: boolean): void
   onDataChanged(cb: () => void): () => void
   onNavigate(cb: (page: Page) => void): () => void
   onBarToggle(cb: () => void): () => void
