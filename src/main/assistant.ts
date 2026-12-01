@@ -7,6 +7,7 @@ import { listTerminals, sshHosts } from './terminal'
 import { beginTurn, runTool, type ToolOrigin } from './tools'
 import { isMetaTool, pickTools, rememberGroups, type ToolGroup } from './tool-groups'
 import { ProviderError, clearCooldown, coolDown, cooldownLeft, coolingDown, httpError, pauseFor, secs, sleep } from './limits'
+import { MANAGED_URL } from './whisper-local'
 
 export const PROVIDERS: Record<ProviderId, { label: string; base: (s: Settings) => string }> = {
   groq: { label: 'Groq', base: () => 'https://api.groq.com/openai/v1' },
@@ -401,7 +402,7 @@ const STT_LABEL: Record<SttTarget, string> = { groq: 'Groq (voz)', openai: 'Open
 /** Ordem dos serviços de transcrição (sem contar o modelo offline da barra, que é a última reserva). */
 export function sttChain(): SttTarget[] {
   const s = getSettings()
-  const ok: Record<SttTarget, boolean> = { groq: hasKey('groq'), openai: hasKey('openai'), 'whisper-local': !!s.whisperUrl.trim() }
+  const ok: Record<SttTarget, boolean> = { groq: hasKey('groq'), openai: hasKey('openai'), 'whisper-local': s.whisperManaged || !!s.whisperUrl.trim() }
   if (s.sttProvider === 'offline') return []
   if (s.sttProvider !== 'auto') return ok[s.sttProvider] ? [s.sttProvider] : []
   return (['groq', 'openai', 'whisper-local'] as SttTarget[]).filter((p) => ok[p])
@@ -425,7 +426,8 @@ async function transcribeWith(target: SttTarget, audio: ArrayBuffer, mime: strin
   const names = [...listCode().slice(0, 6).map((c) => c.title), ...listTerminals().map((t) => t.title), ...sshHosts().slice(0, 5)]
   const vocab = names.length ? ` Projetos: ${[...new Set(names)].join(', ')}.` : ''
   form.append('prompt', `Ei, ${s.assistantName}.${vocab} Claude, commit, push, pull request, WSL, terminal, npm, git.`.slice(0, 600))
-  const base = target === 'whisper-local' ? s.whisperUrl.trim().replace(/\/$/, '') : PROVIDERS[target].base(s)
+  const local = s.whisperManaged ? MANAGED_URL : s.whisperUrl.trim().replace(/\/$/, '')
+  const base = target === 'whisper-local' ? local : PROVIDERS[target].base(s)
   const key = target === 'whisper-local' ? 'local' : getKey(target)
   const res = await fetch(`${base}/audio/transcriptions`, {
     method: 'POST',

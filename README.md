@@ -146,7 +146,7 @@ Alguns exemplos do que dá para pedir:
 | [Groq](https://console.groq.com/) | `openai/gpt-oss-120b` | Grátis (com limites) | Sim |
 | [Gemini](https://aistudio.google.com/) | `gemini-2.5-flash` | Grátis (com limites) | Sim |
 | [OpenAI](https://platform.openai.com/) | `gpt-4.1-mini` | Pago | Sim |
-| [Ollama](https://ollama.com/) | `llama3.1` | Grátis, local | Não |
+| [Ollama](https://ollama.com/) | `qwen2.5:7b` | Grátis, local | Não |
 | [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | `haiku` | Sua assinatura | Não |
 
 **Modos:**
@@ -161,7 +161,10 @@ Os provedores de nuvem usam a API compatível com OpenAI (`/chat/completions` co
 
 **Quem faz cada coisa** (tela Cérebro):
 
-- **Transcrição:** Groq → OpenAI → um servidor Whisper local (qualquer um com a API da OpenAI, como o speaches) → modelo offline (Vosk). O Ollama não transcreve áudio.
+- **Transcrição:** Groq → OpenAI → Whisper local → modelo offline (Vosk). O Ollama não transcreve áudio.
+- **Whisper no seu PC:** marque **Rodar o Whisper no meu PC** e o Jasmim abre e fecha o servidor sozinho (`resources/voice-server.py`, pelo [uv](https://docs.astral.sh/uv/)). Com GPU NVIDIA usa o `dropbox-dash/faster-whisper-large-v3-turbo`, o mesmo Whisper large-v3-turbo da Groq (uma frase de 6 s sai em ~0,4 s numa RTX 3060); sem GPU, o `small` na CPU. O campo **Modelo do Whisper no PC** troca o modelo (nome do faster-whisper ou repositório do Hugging Face). A primeira vez baixa o Python, as bibliotecas do CUDA e o modelo (~3 GB). Precisa só do uv: `winget install astral-sh.uv`. Também dá para abrir na mão (`uv run resources/voice-server.py`) ou usar outro servidor com a API da OpenAI (ex.: speaches) pelo campo de endereço.
+- **Tudo no PC (sem internet):** Whisper na GPU em `int8_float16` (~1,5 GB de VRAM), cérebro no Ollama com `qwen2.5:7b` (~5 GB, bom em *tool calling* e português) e voz **Kokoro** (Ajustes → Voz → Kokoro, vozes `pf_dora`, `pm_alex`, `pm_santa`) na CPU, para a GPU ficar livre. Numa RTX 3060 de 12 GB sobra folga; com 6 GB, use o `qwen2.5:3b`. O Kokoro gera 6,5 s de fala em ~1,4 s num Ryzen 5 7600X, e a primeira frase em ~0,5 s. Se o Kokoro não estiver pronto, ela usa a voz natural da Edge.
+- **Fala:** a resposta é dividida em frases; a primeira toca assim que fica pronta e as outras são geradas enquanto ela fala. A conexão com a voz neural abre enquanto a IA pensa. Se a primeira frase demorar mais de 2,5 s, ela fala com a voz do sistema.
 - **Resumos falados** dos projetos de código: podem ir para outro provedor (ex.: Ollama) para poupar o limite do cérebro principal.
 - **Contexto da conversa:** depois de 30 min sem conversa (ajustável), ela começa um assunto novo. Diga "nova conversa" ou "muda de assunto" para recomeçar na hora. O histórico continua visível na tela Conversa.
 
@@ -241,7 +244,8 @@ src/
 │   ├── code.ts           # Conversas do Modo Código (Windows/WSL) e abrir arquivos do projeto
 │   ├── claude-sync.ts    # Copia memória, skills e plugins do Claude do Windows para o WSL
 │   ├── media.ts          # "Tocando agora" (GSMTC no Windows, AppleScript no Mac)
-│   ├── tts.ts            # Voz neural
+│   ├── tts.ts            # Voz neural (fila numa conexão só, aquecida enquanto a IA pensa)
+│   ├── whisper-local.ts  # Sobe e derruba a voz local: Whisper + Kokoro (resources/voice-server.py)
 │   ├── wakeword.ts       # Download e servidor do modelo Vosk
 │   ├── companion.ts      # Servidor HTTPS do app no celular
 │   ├── companion-page.ts # PWA servida ao celular
@@ -351,6 +355,8 @@ Os dois caminhos sobem para a release o `Jasmim-Setup-<versão>.exe`, o `.blockm
 - A voz neural usa um serviço não oficial da Microsoft (o mesmo do "Ler em voz alta" do Edge). Para não usá-lo, troque para a voz do sistema em **Ajustes**.
 
 ## 🛠️ Solução de problemas
+
+- **Whisper/Kokoro local "Com erro":** veja a mensagem na tela Cérebro. "uv não está instalado": `winget install astral-sh.uv` e reabra o Jasmim. Para ver o log completo, rode `uv run resources/voice-server.py` num terminal. Sem GPU ou com driver antigo, ele cai para a CPU sozinho (`--cpu` força).
 
 <details>
 <summary><b>O build falha com <code>Cannot create symbolic link</code> (winCodeSign)</b></summary>

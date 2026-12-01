@@ -13,7 +13,7 @@ export const DEFAULT_SETTINGS: Settings = {
     groq: 'openai/gpt-oss-120b',
     gemini: 'gemini-2.5-flash',
     openai: 'gpt-4.1-mini',
-    ollama: 'llama3.1',
+    ollama: 'qwen2.5:7b',
     claude: 'haiku'
   },
   ollamaUrl: 'http://localhost:11434',
@@ -29,6 +29,7 @@ export const DEFAULT_SETTINGS: Settings = {
   companionPort: 0,
   voiceEngine: 'neural',
   voiceName: 'pt-BR-FranciscaNeural',
+  kokoroVoice: 'pf_dora',
   voiceRate: 8,
   autoUpdate: true,
   conversationMode: 'perguntas',
@@ -41,6 +42,8 @@ export const DEFAULT_SETTINGS: Settings = {
   sttProvider: 'auto',
   whisperUrl: '',
   whisperModel: 'Systran/faster-whisper-small',
+  whisperManaged: false,
+  whisperManagedModel: '',
   contextIdleMinutes: 30,
   codeAllowedCommands: [
     'Bash(npm test:*)',

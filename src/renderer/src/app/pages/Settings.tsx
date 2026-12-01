@@ -9,14 +9,20 @@ const VOICES = [
   { id: 'pt-BR-AntonioNeural', label: 'Antonio (masculina)' }
 ]
 
+const KOKORO_VOICES = [
+  { id: 'pf_dora', label: 'Dora (feminina)' },
+  { id: 'pm_alex', label: 'Alex (masculina)' },
+  { id: 'pm_santa', label: 'Santa (masculina)' }
+]
+
 let sample: HTMLAudioElement | null = null
 async function preview(userName: string, engine: Settings['voiceEngine']): Promise<void> {
   const text = `Oi${userName && userName !== 'você' ? ', ' + userName : ''}! É assim que eu vou falar com você. Em que posso ajudar?`
   sample?.pause()
-  if (engine === 'neural') {
+  if (engine !== 'sistema') {
     const r = await window.jasmim.tts(text)
     if (r.audio) {
-      sample = new Audio(URL.createObjectURL(new Blob([r.audio], { type: 'audio/mpeg' })))
+      sample = new Audio(URL.createObjectURL(new Blob([r.audio], { type: r.mime ?? 'audio/mpeg' })))
       sample.play()
       return
     }
@@ -75,17 +81,18 @@ export function SettingsPage({ state }: PageProps): JSX.Element {
           Tipo de voz
           <select value={s.voiceEngine} onChange={(e) => save({ voiceEngine: e.target.value as Settings['voiceEngine'] })}>
             <option value="neural">Natural (neural, precisa de internet)</option>
+            <option value="kokoro">Kokoro (no PC, offline)</option>
             <option value="sistema">Do Windows (robótica, offline)</option>
           </select>
         </label>
         <label>
           Voz
           <select
-            value={s.voiceName}
-            disabled={s.voiceEngine !== 'neural'}
-            onChange={(e) => save({ voiceName: e.target.value })}
+            value={s.voiceEngine === 'kokoro' ? s.kokoroVoice : s.voiceName}
+            disabled={s.voiceEngine === 'sistema'}
+            onChange={(e) => save(s.voiceEngine === 'kokoro' ? { kokoroVoice: e.target.value } : { voiceName: e.target.value })}
           >
-            {VOICES.map((v) => (
+            {(s.voiceEngine === 'kokoro' ? KOKORO_VOICES : VOICES).map((v) => (
               <option key={v.id} value={v.id}>
                 {v.label}
               </option>
@@ -101,10 +108,17 @@ export function SettingsPage({ state }: PageProps): JSX.Element {
             max={40}
             step={2}
             value={s.voiceRate}
-            disabled={s.voiceEngine !== 'neural'}
+            disabled={s.voiceEngine === 'sistema'}
             onChange={(e) => save({ voiceRate: Number(e.target.value) })}
           />
         </label>
+        {s.voiceEngine === 'kokoro' && (
+          <p className="muted small" style={{ gridColumn: '1 / -1' }}>
+            Kokoro-82M roda na CPU do seu PC (o Jasmim abre o servidor de voz pelo uv; a primeira vez baixa ~340 MB). Status:{' '}
+            {state.whisper.status === 'pronto' ? state.whisper.detail : state.whisper.status === 'erro' ? state.whisper.detail : 'iniciando…'}
+            . Enquanto não fica pronta, ela usa a voz natural.
+          </p>
+        )}
         <div className="voice-test">
           <button className="btn" onClick={() => preview(s.userName, s.voiceEngine)}>
             <Volume2 size={15} /> Ouvir amostra
