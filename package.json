@@ -1,7 +1,7 @@
 {
   "name": "jasmim-ia",
   "productName": "Jasmim",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Assistente pessoal de voz para desktop, com barra no topo da tela.",
   "author": "Jordan Silva",
   "private": true,
